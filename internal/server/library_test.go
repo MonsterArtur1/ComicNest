@@ -217,7 +217,7 @@ func TestAdminLibrariesManage(t *testing.T) {
 		{"", "enter the path"},
 		{filepath.Join(newRoot, "nope"), "not found"},
 		{rootA, "already a library"},
-		{strings.ToUpper(rootA) + "/", "already a library"},
+		{rootA + "/", "already a library"},
 		{filepath.Join(rootA, "Alpha"), "inside the library"},
 		{filepath.Dir(rootA), "is inside"},
 	} {
@@ -339,4 +339,29 @@ func TestLibrariesSeed(t *testing.T) {
 			t.Errorf("no source, yet libraries = %v", got)
 		}
 	})
+}
+
+// TestLibraryKeyCase checks that duplicate/nesting checks ignore case only
+// where the file system does (Windows, macOS), not on Linux.
+func TestLibraryKeyCase(t *testing.T) {
+	defer func(v bool) { caseInsensitivePaths = v }(caseInsensitivePaths)
+
+	caseInsensitivePaths = true
+	if libraryKey("D:/Comics/") != libraryKey("d:/comics") {
+		t.Error("case-insensitive: D:/Comics/ and d:/comics should be the same library")
+	}
+	if !pathWithin(libraryKey("/Comics/Marvel"), libraryKey("/comics")) {
+		t.Error("case-insensitive: /Comics/Marvel should be inside /comics")
+	}
+
+	caseInsensitivePaths = false
+	if libraryKey("/comics") == libraryKey("/Comics") {
+		t.Error("case-sensitive: /comics and /Comics are different folders")
+	}
+	if pathWithin(libraryKey("/Comics/Marvel"), libraryKey("/comics")) {
+		t.Error("case-sensitive: /Comics/Marvel is not inside /comics")
+	}
+	if libraryKey("/comics/") != libraryKey("/comics") {
+		t.Error("a trailing slash should not make a different library")
+	}
 }

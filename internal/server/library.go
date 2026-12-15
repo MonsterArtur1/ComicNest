@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -173,10 +174,19 @@ func (s *Server) loadLibraries(legacy config.LegacySettings) error {
 	return nil
 }
 
+// caseInsensitivePaths is true where the usual file systems ignore case
+// (Windows, macOS), so "D:/Comics" and "d:/comics" are the same folder there;
+// on Linux they are two folders. A variable so tests can exercise both.
+var caseInsensitivePaths = runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+
 // libraryKey normalizes a path for duplicate/nesting checks only (stored
 // paths are kept exactly as entered).
 func libraryKey(p string) string {
-	return strings.ToLower(filepath.ToSlash(filepath.Clean(p)))
+	k := filepath.ToSlash(filepath.Clean(p))
+	if caseInsensitivePaths {
+		k = strings.ToLower(k)
+	}
+	return k
 }
 
 // pathWithin reports whether path a is b or inside it (both libraryKey'd).
