@@ -123,6 +123,7 @@
             <form action="/scan?lib=all" method="post"><button type="submit">Scan All Libraries</button></form>
         </noscript>
     </div>
+    {{template "scan-schedule-hint"}}
 </section>
 {{range .Libraries}}
 <section class="admin-section">
@@ -153,19 +154,21 @@
             <form action="/scan" method="post"><button type="submit">Scan Library</button></form>
         </noscript>
     </div>
+    {{template "scan-schedule-hint"}}
     {{template "stat-grid" .Stats}}
 </section>
 {{end}}
 
 {{with releaseCheck}}
 <section class="admin-section">
-    <h2>New releases</h2>
+    <h2>New issues of followed series</h2>
     <form action="/releases/check" method="post">
         <input type="hidden" name="next" value="/admin">
-        <button type="submit" class="btn" {{if .Running}}disabled{{end}}>Check for new releases</button>
+        <button type="submit" class="btn" {{if .Running}}disabled{{end}}>Check for new issues</button>
     </form>
     {{with .Summary}}<p class="hint">{{.}}</p>{{end}}
-    <p class="hint">Asks ComicVine for recent and upcoming issues of the series people follow. Also runs at most once a day at the end of a library scan.</p>
+    <p class="hint">Asks ComicVine for recent and upcoming comic issues of the series people follow.
+    {{with releaseSchedule}}{{if .On}}Runs automatically every {{.Hours}} h — next {{if eq .Next "soon"}}in a minute or so{{else}}at {{.Next}}{{end}}.{{else if .Hours}}Automatic checks need a ComicVine API key.{{else}}Automatic checks are off.{{end}}{{end}} <a href="/admin?tab=config">Change in Configuration</a></p>
 </section>
 {{end}}
 
@@ -368,6 +371,22 @@
             <p class="hint">Smaller boxes are not treated as panels (e.g. 0.01 = 1% of the page).</p>
         </details>
 
+        <h3>Schedule</h3>
+        <label>Scan libraries every (hours, 0 = off)
+            <input type="number" name="scan_interval_hours" min="0" max="{{.Config.MaxIntervalHours}}" step="1" value="{{.Config.ScanIntervalHours}}"{{if .Config.ScanIntervalHoursPinned}} disabled{{end}}>
+        </label>
+        {{if .Config.ScanIntervalHoursPinned}}
+        <p class="hint">Set by the COMICNEST_SCAN_INTERVAL_HOURS environment variable — change or unset it there to edit this here.</p>
+        {{end}}
+        <p class="hint">Every library is scanned again this long after the last scan, manual ones included.</p>
+        <label>Check for new issues every (hours, 0 = off)
+            <input type="number" name="release_check_interval_hours" min="0" max="{{.Config.MaxIntervalHours}}" step="1" value="{{.Config.ReleaseCheckIntervalHours}}"{{if .Config.ReleaseCheckIntervalHoursPinned}} disabled{{end}}>
+        </label>
+        {{if .Config.ReleaseCheckIntervalHoursPinned}}
+        <p class="hint">Set by the COMICNEST_RELEASE_CHECK_INTERVAL_HOURS environment variable — change or unset it there to edit this here.</p>
+        {{end}}
+        <p class="hint">Asks ComicVine for recent and upcoming issues of the series people follow (needs an API key). With 0 it only runs from the button on the Library tab.</p>
+
         <p class="hint">Changes apply right away, no restart needed. Port, listen address and data folder still live in config.yaml.</p>
 
         <div class="form-actions">
@@ -377,3 +396,5 @@
 </section>
 {{end}}
 {{end}}
+
+{{define "scan-schedule-hint"}}{{with scanSchedule}}<p class="hint">{{if .On}}Scans automatically every {{.Hours}} h — next {{if eq .Next "soon"}}in a minute or so{{else}}at {{.Next}}{{end}}.{{else}}Automatic scanning is off.{{end}} <a href="/admin?tab=config">Change in Configuration</a></p>{{end}}{{end}}

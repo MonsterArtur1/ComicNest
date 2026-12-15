@@ -6,7 +6,7 @@
     <div class="page-head-tools">
         {{if and .CVEnabled (isAdmin)}}
         <form action="/releases/check" method="post">
-            <button type="submit" class="btn" {{if .Status.Running}}disabled{{end}} title="Ask ComicVine now instead of waiting for the daily check during a scan">Check for new releases</button>
+            <button type="submit" class="btn" {{if .Status.Running}}disabled{{end}} title="Ask ComicVine now instead of waiting for the automatic check">Check for new issues</button>
         </form>
         {{end}}
     </div>

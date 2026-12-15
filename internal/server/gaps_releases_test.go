@@ -145,7 +145,7 @@ func TestFollowAndReleasesPages(t *testing.T) {
 	}
 
 	rel := get(t, h, "/releases", nil).Body.String()
-	for _, want := range []string{"Fresh", "Soon", "in library ✓", "Check for new releases"} {
+	for _, want := range []string{"Fresh", "Soon", "in library ✓", "Check for new issues"} {
 		if !strings.Contains(rel, want) {
 			t.Errorf("/releases missing %q:\n%s", want, rel)
 		}
@@ -211,7 +211,7 @@ func TestSyncVolumeAndScanPhase(t *testing.T) {
 	srv.cv = comicvine.NewWithBaseURL("key", cvSrv.URL, time.Millisecond)
 	srv.store.SetSeriesComicVineVolume(1, 7, "")
 
-	srv.syncCVData() // stale (never synced) volume 7 + the first release check (nobody follows)
+	srv.syncCVData() // stale (never synced) volume 7
 	if len(paths) != 1 || paths[0] != "/issues/?volume:7" {
 		t.Fatalf("requests: %v", paths)
 	}
@@ -219,8 +219,8 @@ func TestSyncVolumeAndScanPhase(t *testing.T) {
 	if err != nil || g == nil || !g.FromComicVine() || g.RangeText() != "#57" {
 		t.Fatalf("gaps after sync: %+v %v", g, err)
 	}
-	srv.syncCVData() // fresh now, and the release check ran today: no more requests
+	srv.syncCVData() // fresh now: no more requests
 	if len(paths) != 1 {
-		t.Errorf("fresh cache and daily stamp should avoid requests: %v", paths)
+		t.Errorf("a fresh cache should avoid requests: %v", paths)
 	}
 }

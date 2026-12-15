@@ -58,7 +58,12 @@ type Server struct {
 	scrape    *scrapeJob
 	releases  *releaseJob // the global "check for new releases" job (releases.go)
 	arcFails  arcFailures // recent failed ComicVine arc fetches (zero value ready)
-	recCache  recCache    // cached "For you" recommendations (recommendations.go)
+	sched     scheduler   // periodic scan / new-issues check (schedule.go)
+	// cvPhase serializes the scans' ComicVine phase: it covers every
+	// library, so scans running side by side take turns instead of asking
+	// ComicVine for the same issues twice.
+	cvPhase   sync.Mutex
+	recCache  recCache // cached "For you" recommendations (recommendations.go)
 	templates map[string]*template.Template
 	partials  *template.Template
 	reader    *template.Template // standalone full-screen reader page
@@ -134,19 +139,21 @@ func (s *Server) config() config.Config { return s.cfg }
 // funcMap holds helpers available in every template.
 func (s *Server) funcMap() template.FuncMap {
 	return template.FuncMap{
-		"prettySize":   prettySize,
-		"sourceLabel":  sourceLabel,
-		"truncate":     truncateText,
-		"inc":          func(n int) int { return n + 1 },
-		"dec":          func(n int) int { return n - 1 },
-		"opdsEnabled":  s.opdsOn,
-		"appVersion":   displayVersion,
-		"canRead":      canStreamPages, // in-browser reader works for CBZ/CBR only
-		"libraries":    s.libraryList,
-		"multiLibrary": func() bool { return len(s.libraryList()) > 1 },
-		"libraryName":  s.libraryName,
-		"releaseCheck": s.releases.status, // admin panel: the release-check job's state
-		"creatorURL":   creatorURL,
+		"prettySize":      prettySize,
+		"sourceLabel":     sourceLabel,
+		"truncate":        truncateText,
+		"inc":             func(n int) int { return n + 1 },
+		"dec":             func(n int) int { return n - 1 },
+		"opdsEnabled":     s.opdsOn,
+		"appVersion":      displayVersion,
+		"canRead":         canStreamPages, // in-browser reader works for CBZ/CBR only
+		"libraries":       s.libraryList,
+		"multiLibrary":    func() bool { return len(s.libraryList()) > 1 },
+		"libraryName":     s.libraryName,
+		"releaseCheck":    s.releases.status, // admin panel: the release-check job's state
+		"scanSchedule":    s.scanSchedule,    // admin panel: the automatic scan
+		"releaseSchedule": s.releaseSchedule, // admin panel: the automatic new-issues check
+		"creatorURL":      creatorURL,
 		// currentUser/isAdmin/currentLibrary are overridden per request in
 		// renderStatus; these defaults only satisfy parse-time resolution.
 		"currentUser":    func() string { return "" },
@@ -368,6 +375,7 @@ func (s *Server) withLogging(next http.Handler) http.Handler {
 // (localhost by default — the web UI has no auth).
 func (s *Server) ListenAndServe() error {
 	addr := fmt.Sprintf("%s:%d", s.cfg.Listen, s.cfg.Port)
+	s.startScheduler()
 	hosts := s.reachableHosts()
 	for i, h := range hosts {
 		label := "ComicNest running at"

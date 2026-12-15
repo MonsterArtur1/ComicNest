@@ -150,13 +150,15 @@ func (s *Server) rateLimited(r *cvReport, err error) bool {
 // autoScrapeCV is the scan's ComicVine phase, in stages: issues of matched
 // series that lack ComicVine metadata get scraped, then characters and story
 // arcs are backfilled for issues scraped before that feature existed, then
-// series issue lists, stale arcs and new releases are refreshed. When
+// series issue lists and stale arcs are refreshed. When
 // ComicVine reports its rate limit the phase stops; what is left stays
 // pending and the next scan continues with it.
 func (s *Server) autoScrapeCV(progress func(library.CVProgress)) {
 	if !s.cv.Enabled() {
 		return
 	}
+	s.cvPhase.Lock()
+	defer s.cvPhase.Unlock()
 	r := &cvReport{send: progress}
 	if paused, _ := s.cv.RateLimited(); paused || !s.scrapeMissingCV(r) || !s.backfillComicVineExtras(r) {
 		r.RateLimited = true
@@ -166,7 +168,7 @@ func (s *Server) autoScrapeCV(progress func(library.CVProgress)) {
 		return
 	}
 	r.stage(library.CVStageRefresh, 0)
-	s.syncCVData() // issue-list cache for gap detection + the daily release check
+	s.syncCVData() // issue-list cache for gap detection
 }
 
 // backfillComicVineExtras fetches characters and story arcs for every issue

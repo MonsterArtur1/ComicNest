@@ -65,6 +65,16 @@ func (s *Server) handleScanStart(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, fmt.Errorf("scan: unknown library %q", lib))
 		return
 	}
+	s.startScans(targets)
+	if r.Header.Get("HX-Request") == "true" {
+		s.renderScanStatus(w, lib)
+		return
+	}
+	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+}
+
+// startScans starts the given scanners (one already running is left alone).
+func (s *Server) startScans(targets []*library.Scanner) {
 	// A library no longer configured has no Scanner anymore and so is never
 	// in targets — catch it here too, not just at startup, since a scan is
 	// the natural moment a user expects stale libraries to be swept.
@@ -78,11 +88,6 @@ func (s *Server) handleScanStart(w http.ResponseWriter, r *http.Request) {
 			log.Printf("scan start: %v", err)
 		}
 	}
-	if r.Header.Get("HX-Request") == "true" {
-		s.renderScanStatus(w, lib)
-		return
-	}
-	http.Redirect(w, r, "/admin", http.StatusSeeOther)
 }
 
 func (s *Server) handleScanStatus(w http.ResponseWriter, r *http.Request) {

@@ -20,7 +20,10 @@
 #     them here then. COMICNEST_LIBRARY only names the first library of a
 #     fresh install (the Docker image sets /comics); afterwards it is ignored;
 #   - Configuration: ComicVine API key, OPDS catalog, KOReader progress sync,
-#     series per page, Guided View panel detection. These were once keys of
+#     series per page, Guided View panel detection, and the schedule (scan
+#     every N hours, check for new issues every N hours — forced with
+#     COMICNEST_SCAN_INTERVAL_HOURS / COMICNEST_RELEASE_CHECK_INTERVAL_HOURS,
+#     0 = off). The settings before the schedule were once keys of
 #     this file (comicvine_api_key, opds_enabled, kosync_enabled, page_size,
 #     the panel_detection section); if your file still has them, the first
 #     start moves them into the database — delete them here then. They can

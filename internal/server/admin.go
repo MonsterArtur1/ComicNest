@@ -122,6 +122,13 @@ type adminConfig struct {
 	PanelGutterTolerancePinned bool
 	PanelMinArea               float64
 	PanelMinAreaPinned         bool
+
+	// Schedule (hours, 0 = off).
+	ScanIntervalHours               int
+	ScanIntervalHoursPinned         bool
+	ReleaseCheckIntervalHours       int
+	ReleaseCheckIntervalHoursPinned bool
+	MaxIntervalHours                int
 }
 
 // cvTestResult is the outcome of a "Test Connection" check, shown inline
@@ -285,6 +292,12 @@ func (s *Server) adminConfigView() adminConfig {
 		PanelGutterTolerancePinned: config.SettingEnvPinned(config.KeyPanelGutterTolerance),
 		PanelMinArea:               eff.PanelMinArea,
 		PanelMinAreaPinned:         config.SettingEnvPinned(config.KeyPanelMinArea),
+
+		ScanIntervalHours:               eff.ScanIntervalHours,
+		ScanIntervalHoursPinned:         config.SettingEnvPinned(config.KeyScanIntervalHours),
+		ReleaseCheckIntervalHours:       eff.ReleaseCheckIntervalHours,
+		ReleaseCheckIntervalHoursPinned: config.SettingEnvPinned(config.KeyReleaseCheckIntervalHours),
+		MaxIntervalHours:                config.MaxIntervalHours,
 	}
 	if v.ComicVineEnvPinned {
 		v.ComicVineAPIKey = ""
@@ -617,13 +630,15 @@ func (s *Server) handleAdminSaveConfig(w http.ResponseWriter, r *http.Request) {
 		{config.KeyPanelSensitivity, "panel_sensitivity", "Panel detection sensitivity"},
 		{config.KeyPanelGutterTolerance, "panel_gutter_tolerance", "Gutter tolerance"},
 		{config.KeyPanelMinArea, "panel_min_area", "Minimum panel area"},
+		{config.KeyScanIntervalHours, "scan_interval_hours", "Scan libraries every"},
+		{config.KeyReleaseCheckIntervalHours, "release_check_interval_hours", "Check for new issues every"},
 	} {
 		if config.SettingEnvPinned(f.key) {
 			continue
 		}
 		v := strings.TrimSpace(r.FormValue(f.form))
 		if v == "" && f.key != config.KeyPanelSensitivity {
-			v = "0" // an emptied advanced field means automatic
+			v = "0" // an emptied number field means automatic / off
 		}
 		if err := next.Set(f.key, v); err != nil {
 			s.renderAdminError(w, r, f.label+": "+err.Error()+".")

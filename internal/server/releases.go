@@ -19,8 +19,7 @@ const (
 	homePast       = 14 // home page section: days back …
 	homeFuture     = 14 // … and ahead
 	homeMaxRows    = 12
-	releaseEvery   = 24 * time.Hour // the scan phase checks at most this often
-	syncPerScan    = 40             // volumes whose issue list one scan phase may refresh
+	syncPerScan    = 40 // volumes whose issue list one scan phase may refresh
 )
 
 const dateLayout = "2006-01-02"
@@ -122,8 +121,8 @@ func toCVIssues(listed []comicvine.ListedIssue, defaultVolume int64) []store.CVI
 // syncCVData is the scan's ComicVine bookkeeping phase: refresh the issue
 // lists of matched series whose cache is missing or older than a week (at
 // most syncPerScan volumes per scan — the rest follow on later scans, since
-// every request waits out the client's rate limit), then the daily release
-// check.
+// every request waits out the client's rate limit). The check for new issues
+// runs on its own schedule (schedule.go).
 func (s *Server) syncCVData() {
 	if !s.cv.Enabled() {
 		return
@@ -136,17 +135,6 @@ func (s *Server) syncCVData() {
 		if err := s.syncVolume(id); err != nil {
 			log.Printf("comicvine: sync volume %d: %v", id, err)
 		}
-	}
-
-	last, ok, err := s.store.MetaTime(store.MetaReleasesChecked)
-	if err != nil {
-		log.Printf("comicvine: release stamp: %v", err)
-	}
-	if ok && time.Since(last) < releaseEvery {
-		return
-	}
-	if s.releases.tryStart() {
-		s.runReleaseCheck()
 	}
 }
 
@@ -337,9 +325,9 @@ func (s *Server) handleSeriesFollow(w http.ResponseWriter, r *http.Request) {
 func (st releaseStatus) Summary() string {
 	switch {
 	case st.Running:
-		return "Checking ComicVine for new releases…"
+		return "Checking ComicVine for new issues…"
 	case st.Err != "":
-		return "Release check failed: " + st.Err
+		return "Check for new issues failed: " + st.Err
 	case st.Finished:
 		return fmt.Sprintf("Checked %d followed volume(s), %d issue(s) in the window.", st.Volumes, st.Releases)
 	}

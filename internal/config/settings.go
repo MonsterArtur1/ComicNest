@@ -38,6 +38,14 @@ type Settings struct {
 	// PanelMinArea (advanced) is the smallest panel as a fraction of the
 	// page area (0..0.5, e.g. 0.01); 0 = the sensitivity's default.
 	PanelMinArea float64
+
+	// ScanIntervalHours is how often every library is scanned automatically,
+	// counted from the last scan (manual ones too); 0 = never.
+	ScanIntervalHours int
+	// ReleaseCheckIntervalHours is how often ComicVine is asked for new
+	// issues of followed series, counted from the last successful check;
+	// 0 = only when an admin clicks the button.
+	ReleaseCheckIntervalHours int
 }
 
 // Setting keys, as stored in the database and as the suffix of their
@@ -51,11 +59,15 @@ const (
 	KeyPanelSensitivity     = "panel_sensitivity"
 	KeyPanelGutterTolerance = "panel_gutter_tolerance"
 	KeyPanelMinArea         = "panel_min_area"
+
+	KeyScanIntervalHours         = "scan_interval_hours"
+	KeyReleaseCheckIntervalHours = "release_check_interval_hours"
 )
 
 // SettingKeys lists every setting key.
 var SettingKeys = []string{KeyComicVineAPIKey, KeyOPDSEnabled, KeyKosyncEnabled, KeyPageSize,
-	KeyPanelSensitivity, KeyPanelGutterTolerance, KeyPanelMinArea}
+	KeyPanelSensitivity, KeyPanelGutterTolerance, KeyPanelMinArea,
+	KeyScanIntervalHours, KeyReleaseCheckIntervalHours}
 
 // PanelSensitivities are the accepted PanelSensitivity values.
 var PanelSensitivities = []string{"low", "normal", "high"}
@@ -63,9 +75,22 @@ var PanelSensitivities = []string{"low", "normal", "high"}
 // DefaultPageSize is the page size when none was set.
 const DefaultPageSize = 60
 
+// Default schedule: a scan every 6 hours, a new-issues check once a day.
+const (
+	DefaultScanIntervalHours         = 6
+	DefaultReleaseCheckIntervalHours = 24
+	// MaxIntervalHours caps both intervals (a year).
+	MaxIntervalHours = 8760
+)
+
 // DefaultSettings are the values of keys that were never set.
 func DefaultSettings() Settings {
-	return Settings{PageSize: DefaultPageSize, PanelSensitivity: "normal"}
+	return Settings{
+		PageSize:                  DefaultPageSize,
+		PanelSensitivity:          "normal",
+		ScanIntervalHours:         DefaultScanIntervalHours,
+		ReleaseCheckIntervalHours: DefaultReleaseCheckIntervalHours,
+	}
 }
 
 // SettingsFromMap builds Settings from stored key/value text over the
@@ -89,6 +114,9 @@ func (s Settings) Map() map[string]string {
 		KeyPanelSensitivity:     s.PanelSensitivity,
 		KeyPanelGutterTolerance: strconv.Itoa(s.PanelGutterTolerance),
 		KeyPanelMinArea:         strconv.FormatFloat(s.PanelMinArea, 'g', -1, 64),
+
+		KeyScanIntervalHours:         strconv.Itoa(s.ScanIntervalHours),
+		KeyReleaseCheckIntervalHours: strconv.Itoa(s.ReleaseCheckIntervalHours),
 	}
 }
 
@@ -139,6 +167,16 @@ func (s *Settings) set(key, value string) error {
 			return fmt.Errorf("%q is not a minimum panel area (0..0.5, 0 = default)", value)
 		}
 		s.PanelMinArea = f
+	case KeyScanIntervalHours, KeyReleaseCheckIntervalHours:
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || n < 0 || n > MaxIntervalHours {
+			return fmt.Errorf("%q is not a number of hours (0..%d, 0 = off)", value, MaxIntervalHours)
+		}
+		if key == KeyScanIntervalHours {
+			s.ScanIntervalHours = n
+		} else {
+			s.ReleaseCheckIntervalHours = n
+		}
 	}
 	return nil
 }

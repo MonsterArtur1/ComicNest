@@ -53,7 +53,8 @@ func TestLegacySettingsMoveToDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := config.Settings{ComicVineAPIKey: "from-yaml", OPDSEnabled: true, PageSize: 7, PanelSensitivity: "low"}
+	want := config.DefaultSettings()
+	want.ComicVineAPIKey, want.OPDSEnabled, want.PageSize, want.PanelSensitivity = "from-yaml", true, 7, "low"
 	if got := moved.settings(); got != want {
 		t.Fatalf("moved settings = %+v, want %+v", got, want)
 	}

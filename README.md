@@ -161,6 +161,8 @@ immediately.
 | KOReader sync | Configuration | Turns on `/kosync` for KOReader. |
 | Series per page | Configuration | Library grid page size; 0 = everything on one page. |
 | Panel detection | Configuration | Guided view sensitivity: `low`, `normal` (default) or `high`. |
+| Automatic scan | Configuration → Schedule | Scans every library every N hours (default 6; 0 = off). |
+| New issues check | Configuration → Schedule | Asks ComicVine for new issues of followed series every N hours (default 24; 0 = button only). |
 | Accounts | Users | Logins with their own reading progress. |
 
 **Libraries.** With several libraries you keep collections apart (e.g. Marvel / DC). Each gets
@@ -190,7 +192,7 @@ apps ask for a login.
 |---|---|
 | `COMICNEST_PORT`, `COMICNEST_LISTEN`, `COMICNEST_DATA_DIR` | Override `config.yaml`. |
 | `COMICNEST_CONFIG` | Path to `config.yaml`. |
-| `COMICNEST_COMICVINE_API_KEY`, `COMICNEST_OPDS_ENABLED`, `COMICNEST_KOSYNC_ENABLED`, `COMICNEST_PAGE_SIZE`, `COMICNEST_PANEL_SENSITIVITY`, `COMICNEST_PANEL_GUTTER_TOLERANCE`, `COMICNEST_PANEL_MIN_AREA` | Force an admin panel setting. The field is then locked in the panel, and the value is never saved. |
+| `COMICNEST_COMICVINE_API_KEY`, `COMICNEST_OPDS_ENABLED`, `COMICNEST_KOSYNC_ENABLED`, `COMICNEST_PAGE_SIZE`, `COMICNEST_PANEL_SENSITIVITY`, `COMICNEST_PANEL_GUTTER_TOLERANCE`, `COMICNEST_PANEL_MIN_AREA`, `COMICNEST_SCAN_INTERVAL_HOURS`, `COMICNEST_RELEASE_CHECK_INTERVAL_HOURS` | Force an admin panel setting. The field is then locked in the panel, and the value is never saved. |
 | `COMICNEST_LIBRARY` | First library of a fresh install (the Docker image sets `/comics`). |
 
 ## Organising your comics

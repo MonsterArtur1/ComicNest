@@ -89,14 +89,16 @@ admin panel in the browser (`/admin`, see below), not by editing YAML.
 ComicVine features disabled, the UI says so), `opds_enabled` (OPDS catalog, §9a, default false),
 `kosync_enabled` (KOReader sync, §9b, default false), `page_size` (series tiles per library
 page, default 60, 0 = no pagination) and the Guided View panel detector (`panel_sensitivity`,
-`panel_gutter_tolerance`, `panel_min_area`, below). Stored in the `settings` table (key/value text, a missing
+`panel_gutter_tolerance`, `panel_min_area`, below) and the schedule (`scan_interval_hours`, default 6,
+and `release_check_interval_hours`, default 24; 0..8760, 0 = off — see "Schedule" below). Stored in the `settings` table (key/value text, a missing
 row = the default; `Store.GetSettings`/`SetSettings`), edited at `POST /admin/config` and applied at
 once with no restart (`Server.applySettings`): the ComicVine client takes the new key
 (`comicvine.Client.SetAPIKey`, the rate limit stays shared), the OPDS and `/kosync` routes are
 always mounted and answer the catch-all 404 while switched off (`Server.whenEnabled`), and the page
 size is read per request. `COMICNEST_COMICVINE_API_KEY`, `COMICNEST_OPDS_ENABLED`,
 `COMICNEST_KOSYNC_ENABLED`, `COMICNEST_PAGE_SIZE`, `COMICNEST_PANEL_SENSITIVITY`,
-`COMICNEST_PANEL_GUTTER_TOLERANCE` and `COMICNEST_PANEL_MIN_AREA` override the stored value
+`COMICNEST_PANEL_GUTTER_TOLERANCE`, `COMICNEST_PANEL_MIN_AREA`, `COMICNEST_SCAN_INTERVAL_HOURS` and
+`COMICNEST_RELEASE_CHECK_INTERVAL_HOURS` override the stored value
 (`Settings.ApplyEnv`; an invalid one stops the startup); such a field is shown disabled in the
 panel (the key itself is never echoed) and a save keeps its stored value, so an environment value
 is never written to the database. *Migration:* these were `config.yaml` keys (the panel ones as
@@ -105,6 +107,18 @@ still parsed for them (`Config.Legacy`; a value the panel would reject is skippe
 the file but not in the database is moved into the database, while one the database already has
 is ignored — both are logged with a request to delete the key from the file. The app never writes
 `config.yaml` except to create the default one.
+
+**Schedule (admin panel settings).** `Server.startScheduler` (started by `ListenAndServe`, so tests
+get none) looks at the clock every minute (`schedule.go`). The automatic scan starts every
+library (`startScans`, like "Scan All") once the most recent `scan_history` row of any library is
+`scan_interval_hours` old (never scanned = at once), not while a scan runs. The check for new
+issues of followed series (`runReleaseCheck`) runs once the `releases_checked_at` stamp is
+`release_check_interval_hours` old (needs a ComicVine key); a failed check leaves no stamp and is
+retried after an hour (`releaseRetryAfter`), not every minute. Manual runs count, and settings are
+read on every tick, so a change applies at once. The admin Library tab shows the next run of
+both ("Scans automatically every 6 h — next at 18:40"). Scans no longer run the check for new
+issues at their end. Scans running side by side take turns in the ComicVine phase
+(`Server.cvPhase`), which covers every library.
 
 **Panel detection (admin panel settings).** Maps to `panels.Options` for the guided view (§9, the
 `/issues/{id}/pages/{n}/panels` endpoint; `Server.panelOptions`). `panel_sensitivity` picks a
@@ -510,7 +524,7 @@ The client, in `internal/comicvine/`:
   instead of a pointer to the server log.
 - **Scan phase stages**, shown in the scan indicator: "ComicVine: metadata X/Y" (issues of matched
   series without ComicVine data), "ComicVine: characters & story arcs X/Y" (credits backfill),
-  "ComicVine: refreshing series & arcs…" (gap-detection lists, stale arcs, new releases; no count).
+  "ComicVine: refreshing series & arcs…" (gap-detection lists, stale arcs; no count).
 - 15s timeout, a custom `User-Agent`, treats `status_code != 1` as an error with a message.
 - Endpoints: `search` (resources=volume), `volume/4050-{id}`, `issue/4000-{id}`. Fields fetched are
   narrowed with `field_list` (smaller responses).
@@ -593,7 +607,7 @@ is hidden entirely.
 | `POST /library` | set (or clear) the main menu's library selection — a `comicnest_library` cookie — and redirect to `/`; only meaningful with more than one library configured |
 | `GET /gaps` / `GET /gaps.txt` | series with missing issues, most missing first, scoped by the library selector; `.txt` is a plain-text wishlist, one `Series: #12-14, #20` line per series |
 | `GET /releases` | releases (store date) of followed series: this week (Monday-first), last week, upcoming (60 days); a hint without a ComicVine key |
-| `POST /releases/check` | admin only: background, single-flight ComicVine release check (also run at most daily at the end of a scan); redirects to `next` or `/releases` |
+| `POST /releases/check` | admin only: background, single-flight ComicVine check for new issues of followed series (also automatic, every `release_check_interval_hours`); redirects to `next` or `/releases` |
 | `POST /series/{id}/follow` | toggles the user's follow state of a ComicVine-matched series (explicit; overrides the implicit "started reading" rule); redirects back |
 | `GET /?filter=gaps` | the grid filter "has gaps" (series with missing issues; tiles show the missing count) |
 | `GET /arcs` | story arcs with at least one owned issue (owned / total, read count, first cover); `?q=` filter; spans all libraries |
