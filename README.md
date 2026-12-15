@@ -91,7 +91,7 @@ file, no cloud account. Your library is **read-only**, the **app didin't modify*
 </table>
 
 <p align="center">
-  <img src="imgs/guided-view.webp" alt="Guided view: the reader zooms and pans from one panel to the next" width="640">
+  <img src="imgs/guided-view.webp" alt="Guided view: the reader zooms and pans from one panel to the next" width="427">
 </p>
 <p align="center"><em>Guided view: the reader moves panel by panel, then on to the next page.</em></p>
 
