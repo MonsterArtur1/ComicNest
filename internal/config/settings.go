@@ -181,6 +181,36 @@ type LegacySettings struct {
 	PageSize        *int    `yaml:"page_size,omitempty"`
 	// PanelDetection was the panel_detection section.
 	PanelDetection *LegacyPanelDetection `yaml:"panel_detection,omitempty"`
+	// Library and Libraries were the library roots (Libraries, when set,
+	// took precedence); they now live in the database's libraries table.
+	Library   *string  `yaml:"library,omitempty"`
+	Libraries []string `yaml:"libraries,omitempty"`
+}
+
+// HasLibraries reports whether the file still has library or libraries.
+func (l LegacySettings) HasLibraries() bool {
+	return l.Library != nil || l.Libraries != nil
+}
+
+// LibraryPaths returns the library roots the file configured, the way older
+// versions read them: libraries when non-empty, else library; blank entries
+// and case-insensitive duplicates dropped.
+func (l LegacySettings) LibraryPaths() []string {
+	raw := l.Libraries
+	if len(raw) == 0 && l.Library != nil {
+		raw = []string{*l.Library}
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range raw {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[strings.ToLower(p)] {
+			continue
+		}
+		seen[strings.ToLower(p)] = true
+		out = append(out, p)
+	}
+	return out
 }
 
 // LegacyPanelDetection is the former panel_detection section of config.yaml.

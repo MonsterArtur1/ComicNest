@@ -49,7 +49,7 @@ func TestLegacySettingsMoveToDatabase(t *testing.T) {
 	cfg.Legacy = config.LegacySettings{ComicVineAPIKey: &key, OPDSEnabled: &opds, PageSize: &size,
 		PanelDetection: &config.LegacyPanelDetection{Sensitivity: &sens}}
 
-	moved, err := New(cfg, srv.store, srv.covers, srv.scanners)
+	moved, err := New(cfg, srv.store, srv.covers)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestLegacySettingsMoveToDatabase(t *testing.T) {
 	if err := moved.saveSettings(config.Settings{ComicVineAPIKey: "from-panel", PageSize: 30}); err != nil {
 		t.Fatal(err)
 	}
-	again, err := New(cfg, srv.store, srv.covers, srv.scanners)
+	again, err := New(cfg, srv.store, srv.covers)
 	if err != nil {
 		t.Fatal(err)
 	}

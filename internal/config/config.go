@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -12,24 +11,15 @@ import (
 // Config holds the startup settings loaded from config.yaml: what the app
 // needs before it can open its database and listen. Everything else is edited
 // from the admin panel (/admin) and kept in the database: user accounts
-// (internal/store/users.go), library display names and the options in
-// Settings (settings.go).
+// (internal/store/users.go), the library folders and their display names,
+// and the options in Settings (settings.go).
 type Config struct {
 	Port int `yaml:"port"`
 	// Listen is the interface to bind to. "localhost" keeps the app private to
 	// this machine; "0.0.0.0" exposes it on the LAN (needed for OPDS readers on
 	// phones/tablets — create an admin account then, so the UI is behind a login).
 	Listen  string `yaml:"listen"`
-	Library string `yaml:"library"`
-	// Libraries, when non-empty, splits the catalog into multiple independent
-	// libraries — one per path — each with its own scan button and stats in
-	// the admin panel, and a switcher in the main menu ("all" aggregates
-	// every library there). It takes precedence over Library; when empty,
-	// Library (if set) is used as the sole library, so existing single-folder
-	// configs keep working unchanged. OPDS is unaffected either way: it
-	// always serves one combined catalog across every configured library.
-	Libraries []string `yaml:"libraries,omitempty"`
-	DataDir   string   `yaml:"data_dir"`
+	DataDir string `yaml:"data_dir"`
 	// Legacy holds the keys that moved to the admin panel (Settings), when an
 	// older config.yaml still has them; main moves them into the database on
 	// the first start and ignores them afterwards.
@@ -40,17 +30,22 @@ func defaults() Config {
 	return Config{
 		Port:    8080,
 		Listen:  "localhost",
-		Library: "",
 		DataDir: "./data",
 	}
 }
 
 // EnvPrefix is the prefix of environment variables that override config.yaml
-// (COMICNEST_LISTEN, COMICNEST_PORT, COMICNEST_LIBRARY, COMICNEST_DATA_DIR)
-// and the admin panel's Settings (COMICNEST_COMICVINE_API_KEY,
-// COMICNEST_OPDS_ENABLED, COMICNEST_KOSYNC_ENABLED, COMICNEST_PAGE_SIZE,
-// COMICNEST_PANEL_SENSITIVITY, … — see Settings.ApplyEnv).
-// The Docker image uses them to point at its volumes.
+// (COMICNEST_LISTEN, COMICNEST_PORT, COMICNEST_DATA_DIR) and the admin
+// panel's Settings (COMICNEST_COMICVINE_API_KEY, COMICNEST_OPDS_ENABLED,
+// COMICNEST_KOSYNC_ENABLED, COMICNEST_PAGE_SIZE, COMICNEST_PANEL_SENSITIVITY,
+// … — see Settings.ApplyEnv). COMICNEST_LIBRARY only seeds the first library
+// of a fresh install (EnvInitialLibrary). The Docker image uses them to point
+// at its volumes.
+// EnvInitialLibrary names the variable whose folder becomes the first
+// library when the database has none yet and config.yaml names none either
+// (the Docker image sets it to /comics). Afterwards libraries are managed
+// only in the admin panel and the variable is ignored.
+const EnvInitialLibrary = EnvPrefix + "LIBRARY"
 const EnvPrefix = "COMICNEST_"
 
 // Load reads the config file at path and applies environment overrides. If
@@ -67,7 +62,7 @@ func Load(path string) (Config, error) {
 		if werr := Save(path, cfg); werr != nil {
 			return cfg, fmt.Errorf("writing default config: %w", werr)
 		}
-		fmt.Printf("created default config at %s — set 'library' to your comics folder\n", path)
+		fmt.Printf("created default config at %s — add your comics folder in the admin panel (/admin → Configuration)\n", path)
 		return cfg, nil
 	}
 	if err != nil {
@@ -89,42 +84,7 @@ func Load(path string) (Config, error) {
 	if cfg.DataDir == "" {
 		cfg.DataDir = defaults().DataDir
 	}
-	cfg.Libraries = cleanLibraries(cfg.Libraries)
-	seen := make(map[string]bool, len(cfg.Libraries))
-	for _, p := range cfg.Libraries {
-		key := strings.ToLower(p)
-		if seen[key] {
-			return cfg, fmt.Errorf("duplicate path %q in libraries (%s)", p, path)
-		}
-		seen[key] = true
-	}
 	return cfg, nil
-}
-
-// cleanLibraries trims whitespace and drops blank entries.
-func cleanLibraries(raw []string) []string {
-	out := make([]string, 0, len(raw))
-	for _, p := range raw {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// LibraryPaths returns the configured library roots: Libraries when set,
-// otherwise a single-element slice built from Library (or nil when neither
-// is configured). Every caller that needs to iterate the app's libraries
-// goes through this, so the two config styles are indistinguishable past
-// this point.
-func (c Config) LibraryPaths() []string {
-	if len(c.Libraries) > 0 {
-		return c.Libraries
-	}
-	if c.Library != "" {
-		return []string{c.Library}
-	}
-	return nil
 }
 
 // applyEnv overrides fields from COMICNEST_* environment variables (empty
@@ -136,7 +96,6 @@ func (c *Config) applyEnv() error {
 		}
 	}
 	str("LISTEN", &c.Listen)
-	str("LIBRARY", &c.Library)
 	str("DATA_DIR", &c.DataDir)
 
 	if v, ok := os.LookupEnv(EnvPrefix + "PORT"); ok && v != "" {

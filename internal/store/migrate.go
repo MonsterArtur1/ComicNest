@@ -411,6 +411,17 @@ var migrations = []string{
 		value TEXT NOT NULL
 	);
 	`,
+	// Library roots, managed from the admin panel (formerly config.yaml's
+	// library/libraries). id is the stable identifier used in URLs and the
+	// library-switcher cookie; path is stamped on series.library and
+	// scan_history.library, exactly as entered.
+	`
+	CREATE TABLE libraries (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		path       TEXT NOT NULL UNIQUE,
+		created_at TEXT NOT NULL DEFAULT (datetime('now'))
+	);
+	`,
 }
 
 func migrate(db *sql.DB) error {

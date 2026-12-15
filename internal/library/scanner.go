@@ -90,7 +90,7 @@ func (sc *Scanner) Start() error {
 		return ErrScanRunning
 	}
 	if strings.TrimSpace(sc.root) == "" {
-		sc.status.Err = "library path is not set in config.yaml"
+		sc.status.Err = "no library folder yet — add one in the admin panel (Configuration)"
 		return errors.New(sc.status.Err)
 	}
 	if info, err := os.Stat(sc.root); err != nil || !info.IsDir() {

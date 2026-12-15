@@ -11,7 +11,14 @@
 #   - user accounts. Until one exists, the app runs completely open and treats
 #     you as an anonymous administrator, so you can create the first account
 #     there (it becomes an admin automatically);
-#   - library display names (per-library "Rename");
+#   - Configuration → Libraries: the comic folders (scanned recursively:
+#     cbz/cbr/pdf). More than one = independent libraries, each with its own
+#     scan button, statistics and display name in the admin panel, and a
+#     switcher in the main menu; OPDS always serves them as one catalog.
+#     These were once this file's library / libraries keys; if your file
+#     still has them, the first start moves them into the database — delete
+#     them here then. COMICNEST_LIBRARY only names the first library of a
+#     fresh install (the Docker image sets /comics); afterwards it is ignored;
 #   - Configuration: ComicVine API key, OPDS catalog, KOReader progress sync,
 #     series per page, Guided View panel detection. These were once keys of
 #     this file (comicvine_api_key, opds_enabled, kosync_enabled, page_size,
@@ -25,16 +32,4 @@
 
 port: 8080                    # HTTP server port
 listen: 0.0.0.0               # listen interface: "localhost" = this computer only, "0.0.0.0" = the whole local network (needed by OPDS readers and KOReader sync)
-library: "D:/Library"         # comic library root (scanned recursively: cbz/cbr/pdf)
-# libraries: multiple independent libraries instead of one — each gets its own
-# scan button and statistics in the admin panel, and a switcher in the main
-# menu ("all libraries" aggregates them there). Takes precedence over
-# `library` above when set (leave `library` in place, it's just ignored).
-# OPDS is unaffected: it always serves one combined catalog across all of them.
-# libraries:
-#   - "D:/Library/Marvel"
-#   - "D:/Library/DC"
-# A library's display name (else its folder's own name) can be changed from
-# the admin panel's per-library "Rename" field — that's stored in the
-# database, not here, and applies right away with no restart.
 data_dir: ./data              # runtime data: the SQLite database (database.sqlite: accounts, admin-panel settings, …) and cover cache (covers/)

@@ -335,7 +335,7 @@ func TestAdminSaveConfig(t *testing.T) {
 	}
 
 	// They are in the database: a new server over the same store has them.
-	again, err := New(srv.cfg, srv.store, srv.covers, srv.scanners)
+	again, err := New(srv.cfg, srv.store, srv.covers)
 	if err != nil {
 		t.Fatal(err)
 	}

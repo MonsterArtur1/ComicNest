@@ -114,42 +114,41 @@ stable ones. Prefer Docker? Skip to [Running with Docker](#running-with-docker).
 ### 2. First run
 
 Put the file in a folder of its own and start it (double-click on Windows, or run it from a
-terminal). The first start creates `config.yaml` next to it and stops with a hint. Open that
-file, set `library` to your comics folder, and start the program again.
+terminal). The first start creates `config.yaml` next to it with working defaults.
 
-Now open **http://localhost:8080/** in your browser, open the **⚙ Admin** panel and click
-**Scan Library** there. The first scan of a large collection takes a while, because covers are
+Now open **http://localhost:8080/** in your browser and open the **⚙ Admin** panel. Under
+**Configuration → Libraries** add the folder with your comics, then click **Scan Library** on the
+**Library** tab. The first scan of a large collection takes a while, because covers are
 extracted and pages counted; a progress bar shows where it is. Later scans are much faster.
 
 To start with a different config file location, run `comicnest -config /path/to/config.yaml`.
 
 ### 3. Configuration
 
-`config.yaml` holds only what the server needs before it starts: port, network interface,
-library folders and data folder. A fully commented example is in the
+`config.yaml` holds only what the server needs before it starts: port, network interface and
+data folder. A fully commented example is in the
 repository as [`config_example.yaml`](config_example.yaml); you can copy it and edit. The keys:
 
 ```yaml
 port: 8080                    # HTTP port of the server
 listen: localhost             # "localhost" = this computer only; "0.0.0.0" = the whole local network (needed for OPDS reader apps)
-library: "D:/Comics"          # root folder of your comics (scanned recursively: cbz / cbr / pdf)
-# libraries:                   # optional: several independent libraries instead of one — see below
-#   - "D:/Comics/Marvel"
-#   - "D:/Comics/DC"
 data_dir: ./data              # runtime data: SQLite database and cover cache
 ```
 
 Everything else is set from the browser, in the admin panel at `/admin`, and kept in the
-database: user accounts, library display names, and in **Admin → Configuration** the ComicVine
+database: user accounts, and in **Admin → Configuration** the library folders, the ComicVine
 API key, the OPDS catalog and KOReader sync switches, series per page and Guided View panel
 detection. A few things worth
 knowing:
 
-- **Multiple libraries.** Set `libraries` to a list of folders instead of a single `library` to
-  keep separate collections apart (e.g. Marvel/DC, or your comics vs. someone else's) — it takes
-  precedence over `library` when set, so leave `library` in place. Each library gets its own scan
-  button, statistics and scan history in the admin panel, plus a dropdown in the top bar to browse
-  one library or all of them. OPDS is unaffected either way: it always serves one combined catalog.
+- **Libraries.** Admin → Configuration → Libraries lists your comic folders; add one by its path
+  on the server (scanned recursively for cbz / cbr / pdf) or remove one — at once, no restart.
+  Add several to keep separate collections apart (e.g. Marvel/DC, or your comics vs. someone
+  else's): each library gets its own scan button, statistics, scan history and display name
+  ("Rename") on the Library tab, plus a dropdown in the top bar to browse one library or all of
+  them. OPDS is unaffected either way: it always serves one combined catalog. Removing a library
+  marks its issues missing (the files are not touched); clean them up in Missing files, or add the
+  folder again and rescan to get them back. A folder inside another library is refused.
 
 - **Opening the server to your network.** By default ComicNest listens on `localhost` only.
   Set `listen: 0.0.0.0` to reach it from phones, tablets and other computers. If you do that,
@@ -157,10 +156,10 @@ knowing:
 - **Admin → Configuration.** The ComicVine API key (with a "Test Connection" button, so a bad
   key is caught before it's saved), the OPDS catalog and KOReader sync switches, series per
   page and Guided View panel detection. Every change applies at once — no restart. These used to
-  be `config.yaml` keys (`comicvine_api_key`, `opds_enabled`, `kosync_enabled`, `page_size`, the
-  `panel_detection` section): if your file still has them, the first start moves their values
-  into the database and the log asks you to delete them from the file; after that they are
-  ignored. Editing `config.yaml` itself (`port`, `listen`, `library`/`libraries`, `data_dir`)
+  be `config.yaml` keys (`library`/`libraries`, `comicvine_api_key`, `opds_enabled`,
+  `kosync_enabled`, `page_size`, the `panel_detection` section): if your file still has them, the
+  first start moves their values into the database and the log asks you to delete them from the
+  file; after that they are ignored. Editing `config.yaml` itself (`port`, `listen`, `data_dir`)
   still needs a restart.
 - **User accounts and the admin panel.** Until you create the first account, ComicNest runs
   wide open and treats you as an anonymous admin, so you can visit `/admin` and create one —
@@ -186,8 +185,10 @@ knowing:
   (`COMICNEST_COMICVINE_API_KEY`, `COMICNEST_OPDS_ENABLED`, `COMICNEST_KOSYNC_ENABLED`,
   `COMICNEST_PAGE_SIZE`, `COMICNEST_PANEL_SENSITIVITY`, `COMICNEST_PANEL_GUTTER_TOLERANCE`,
   `COMICNEST_PANEL_MIN_AREA`) — such a field is then locked in the admin panel, and its environment
-  value is never saved anywhere. `COMICNEST_CONFIG` sets the config file path. Values from the
-  environment win over the file and the database. This is what the Docker
+  value is never saved anywhere. `COMICNEST_LIBRARY` is different: it only names the first
+  library of a fresh install (the Docker image sets `/comics`) and is ignored once libraries
+  exist. `COMICNEST_CONFIG` sets the config file path. Values from the environment win over the
+  file and the database. This is what the Docker
   image uses, but it works anywhere.
 
 ### 4. Organising your comics
@@ -272,10 +273,11 @@ SSH) and GID `100` (the `users` group). On Unraid use `99` / `100`. If you leave
 the container keeps running as root.
 
 **First start.** The container creates `config/config.yaml` with the right paths already
-filled in (`listen: 0.0.0.0`, `library: /comics`, `data_dir: /data`). Open
+filled in (`listen: 0.0.0.0`, `data_dir: /data`), and `/comics` becomes the first library. Open
 `http://<your-host>:8080/` — you'll be an anonymous admin until you create your first account —
 then `/admin`: click **Scan Library**, and add your ComicVine key under **Configuration** if you
-want ComicVine features (no restart needed).
+want ComicVine features (no restart needed). To serve more collections, mount them as more
+volumes (e.g. `/comics2`) and add them under Configuration → Libraries.
 
 **Updating.** `docker compose pull` followed by `docker compose up -d`. Database migrations
 run automatically on start.

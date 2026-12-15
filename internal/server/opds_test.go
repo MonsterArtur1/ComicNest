@@ -17,7 +17,6 @@ import (
 
 	"comicnest/internal/config"
 	"comicnest/internal/covers"
-	"comicnest/internal/library"
 	"comicnest/internal/store"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -81,9 +80,11 @@ func newTestServer(t *testing.T, opdsEnabled bool) (*Server, string) {
 		t.Fatal(err)
 	}
 	cache := covers.New(coversDir)
-	cfg := config.Config{Port: 8080, Listen: "localhost", Library: dir, DataDir: dir}
-	scanners := map[string]*library.Scanner{dir: library.NewScanner(st, cache, dir)}
-	srv, err := New(cfg, st, cache, scanners)
+	cfg := config.Config{Port: 8080, Listen: "localhost", DataDir: dir}
+	if _, err := st.AddLibrary(dir); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(cfg, st, cache)
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}

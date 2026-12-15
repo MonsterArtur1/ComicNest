@@ -78,7 +78,6 @@ ComicNextClaude/
 ```yaml
 port: 8080
 listen: localhost              # "0.0.0.0" = reachable from the local network (needed by OPDS readers and KOReader sync)
-library: "D:/Library"          # comic library root
 data_dir: "./data"             # sqlite database + cover cache
 ```
 
@@ -118,17 +117,26 @@ options, so a change recomputes them lazily. For tuning on real comics, `cmd/pan
 shipped) renders overlay PNGs of the detected panels and scores the detector against a
 hand-made ground-truth JSON (`-eval`, precision/recall/F1 at IoU ≥ 0.5, worst pages listed).
 
-**Multiple libraries (`libraries`).** An optional `libraries: []string` list of library root
-paths. When set, it takes precedence over `library` and splits the catalog into that many
-independent libraries, one per path; when absent or empty, `library` (if set) is used as the sole
-library, so existing single-folder configs are unaffected. `Config.LibraryPaths()` is the one
-method everything else calls to get the effective list, so the two config styles are
-indistinguishable past that point. Each library gets its own `library.Scanner` instance
-(`cmd/comicnest/main.go`, `Server.scanners map[string]*library.Scanner` keyed by root path) and
-its own `series.library` / `scan_history.library` stamp (§5); a scan of one library never touches
+**Libraries (admin panel → Configuration → Libraries).** The comic folders live in the
+`libraries` table (`id` — the stable identifier in `?lib=` and the switcher cookie —, `path` stored
+exactly as entered, since it is the `series.library` stamp; migration 22, `Store.ListLibraries`/
+`AddLibrary`/`RemoveLibrary`), listed in the order they were added. `POST /admin/libraries` adds
+one (`Server.addLibrary`: an existing directory on the server, not the same as, inside or around
+another library — compared case-insensitively on the cleaned path), `POST
+/admin/libraries/{id}/delete` removes one (refused while it is being scanned; its present issues
+are flagged missing in the same transaction, for the Missing files section). Both apply at once:
+`Server.setLibraries` swaps the list and `Server.scanners` (one `library.Scanner` per root path,
+under `Server.libMu`; a library that stays keeps its scanner and scan status; with no library a
+placeholder scanner with root `""` reports "no library folder yet"). Each library has its own
+`series.library` / `scan_history.library` stamp (§5); a scan of one library never touches
 another's catalog (§6). More than one library also turns on the admin panel's per-library sections
-and the main-menu library switcher (below, and §9). `libraries` has no `COMICNEST_*` override —
-only the single-library `library` key does, via `COMICNEST_LIBRARY`.
+and the main-menu library switcher (below, and §9). *Seeding / migration* (`Server.loadLibraries`,
+once — marked by the `libraries_initialized` key in `settings`, so removing every library
+sticks): an empty table is filled from an older `config.yaml`'s `libraries` (else `library`,
+`Config.Legacy`), else from `COMICNEST_LIBRARY` (the Docker image's `/comics`); later starts
+ignore both (a leftover `library`/`libraries` in the file is logged with a request to delete it).
+At every start, issues of series stamped with a library that is no longer configured are flagged
+missing (`Store.MarkOrphanedLibrariesMissing`), as before.
 
 **The `config_example.yaml` file** (at the repo root, versioned) is the template shown to users
 and the single full list of `config.yaml` options (its header also names the admin panel's
@@ -195,7 +203,7 @@ column shows that scan's summary (pure CSS), clicking jumps to its table row (`#
 `:target`).
 Rows recorded before migration 14 show "—" for changes (their counters are unknown, not zero).
 
-With more than one library configured (`libraries`, above), this becomes one block per library —
+With more than one library configured (§4, Libraries), this becomes one block per library —
 its own Statistics, its own "Scan Library" button and status, and its own Scan History — plus a
 top "Scan All Libraries" button that scans every library (`POST /scan?lib=all`). With 0 or 1
 libraries configured, the panel looks exactly as described above: no visual change for existing
@@ -212,9 +220,10 @@ since without any accounts the UI (including metadata editing) is open to anyone
 
 **Config path and environment variables.** The file location comes from the `-config` flag, then
 `$COMICNEST_CONFIG`, defaulting to `./config.yaml`. The variables `COMICNEST_LISTEN`,
-`COMICNEST_PORT`, `COMICNEST_LIBRARY`, `COMICNEST_DATA_DIR`, `COMICNEST_COMICVINE_API_KEY`,
-`COMICNEST_OPDS_ENABLED` and `COMICNEST_PAGE_SIZE` override values from the file
-(`Config.applyEnv`; an empty value means "not set", a wrong type is a startup error). When the file
+`COMICNEST_PORT` and `COMICNEST_DATA_DIR` override values from the file (`Config.applyEnv`; an
+empty value means "not set", a wrong type is a startup error); the admin panel's settings have
+their own overrides (Settings, above), and `COMICNEST_LIBRARY` only seeds the first library
+(Libraries, above). When the file
 doesn't exist, the default config that gets created already carries values from the environment.
 Accounts have no equivalent in the file or the environment — they live only in the database. The
 environment-variable mechanism exists mainly for Docker (§4a), but works everywhere.
@@ -233,7 +242,9 @@ belong to a user account (Synology: UID 1026, GID 100), and the fixed `nonroot` 
 image had no write access to them.
 The image sets `COMICNEST_CONFIG=/config/config.yaml`, `COMICNEST_LISTEN=0.0.0.0`,
 `COMICNEST_LIBRARY=/comics`, `COMICNEST_DATA_DIR=/data`, so the three volumes (`/comics`
-read-only, `/config`, `/data`) are enough, and the first start creates a working `config.yaml`.
+read-only, `/config`, `/data`) are enough: the first start creates a working `config.yaml` and
+makes `/comics` the first library. More collections are further volumes added under Configuration
+→ Libraries.
 `GET /healthz` (outside login and the request log) returns `ok`; `comicnest -healthcheck` polls it
 over `127.0.0.1:port` and exits 0/1 — that's the `HEALTHCHECK` in `docker-compose.yml`, since the
 image has no `curl`. Publishing: the `docker` job in `.github/workflows/go.yml` builds
@@ -327,7 +338,7 @@ libraries" until its library is next scanned. Written by `FindOrCreateSeriesByFo
 
 **Library names** (migration 13): the `library_names` table (`path` primary key, `name`) holds a
 library's display-name override, set from the admin panel's per-library "Rename" field (`POST
-/admin/libraries/{index}/name`, `Store.SetLibraryName`; `Server.libraryName` reads it, falling
+/admin/libraries/{id}/name`, `Store.SetLibraryName`; `Server.libraryName` reads it, falling
 back to the folder's own name — see §9). A runtime preference, not a `config.yaml` setting: a
 rename applies immediately, with no restart and no file edit.
 
@@ -388,7 +399,7 @@ Started by a UI button (`POST /scan`), runs in a goroutine; the UI polls status 
 library (a mutex plus an in-memory flag on each `library.Scanner`).
 
 With multiple libraries configured (§4), each gets its own `library.Scanner` instance, one per
-root path. `POST /scan?lib=` addresses one of them (a config-order index) or `all` (every library,
+root path. `POST /scan?lib=` addresses one of them (a library ID) or `all` (every library,
 one after another) — what the admin panel's per-library "Scan Library" and top "Scan All
 Libraries" buttons post to. Before deciding which of the store's issues are missing, a scanner
 filters the (store-wide) issue list down to files under its own root (`Scanner.underRoot`), so
@@ -396,7 +407,7 @@ scanning one library can't flag another library's files as missing or otherwise 
 
 Algorithm:
 
-1. `filepath.WalkDir` over the scanner's own library root (one of `Config.LibraryPaths()`),
+1. `filepath.WalkDir` over the scanner's own library root (one of the configured libraries, §4),
    filtering by extension: `.cbz`, `.cbr`, `.pdf`.
 2. **Assigning a series** (hybrid mode — folder, falling back to the file name):
    - a file in a subfolder → series = **the name of the nearest parent folder** (folder_path =
@@ -537,11 +548,11 @@ forms) — HTMX only improves the UX.
 
 **Library switcher.** With more than one library configured (§4), a dropdown in the top
 navigation bar (`web/templates/layout.html`, the `multiLibrary` gate) lets the user pick one
-library or "All libraries". `POST /library` (`lib=` a config-order index — the same scheme
-`?lib=` uses in the admin panel — or empty for "all") stores the choice in a `comicnest_library`
-cookie (1 year; a raw filesystem path isn't a valid cookie value on Windows, hence the index) and
-redirects back to `/`; `Server.selectedLibrary` reads it, falling back to "all" when the index no
-longer names a configured library. The selection
+library or "All libraries". `POST /library` (`lib=` a library ID — the same scheme `?lib=` uses
+in the admin panel — or empty for "all") stores the choice in a `comicnest_library` cookie (1 year;
+a raw filesystem path isn't a valid cookie value on Windows, hence the ID) and redirects back to
+`/`; `Server.selectedLibrary` reads it, falling back to "all" when the ID no longer names a
+configured library. The selection
 scopes the home library grid and `/search` results (`Store.ListSeries`); every other view (series/
 issue pages, the admin panel, OPDS) is unaffected. With 0 or 1 libraries configured, the switcher
 is hidden entirely.
@@ -551,6 +562,7 @@ is hidden entirely.
 | `GET /login` → `POST /login` (`name`, `password`, `next`) / `POST /logout` | login (only when the `users` table has at least one account; no accounts → redirect to `/`). The `withAuth` middleware: no session, GET → 303 to `/login?next=…`, other methods → 401; `/opds/*`, `/login`, `/logout`, `/static/*` are outside the gate. The username lives in the request context (`userFrom(r)`), shown in the layout as "👤 name" + "Log out" (`currentUser` bound per request on a template clone) |
 | `GET /admin` (panel) → `POST /admin/users` (add) / `POST /admin/users/{id}/password` / `POST /admin/users/{id}/admin` (grant/revoke) / `POST /admin/users/{id}/delete` | account management — admin only (`requireAdmin`; before the first account: the anonymous visitor). The first account is always admin. The last admin cannot have their privileges revoked or be deleted |
 | `POST /admin/missing/delete` | bulk-deletes every catalog record with `file_missing=1` (and its cached cover) — admin only; the button on `/admin` only shows up when at least one exists |
+| `POST /admin/libraries` / `POST /admin/libraries/{id}/delete` | add a library folder (`path`; validated: existing directory, no duplicate or nesting) / remove one (its issues flagged missing; refused during its scan) — admin only, Configuration tab, applied at once (§4) |
 | `GET /?sort=&filter=` | the series grid (cover, name, issue count, a green ✓ badge when every available issue is read); sort: name / recently added; filters: all / unread (no issue has real progress) / reading (there's real progress, not everything finished) / read (every available issue finished, ≥1 issue) / no ComicVine metadata (some issue sourced `filename` or `comicinfo`) / missing files (some issue `file_missing`). Aggregates computed in `ListSeries` (`LEFT JOIN reading_progress`, HAVING). Just opening and closing an issue (page 1 only) doesn't count as "real progress" — the threshold is page 2+, or an outright finish (a one-page issue) |
 | `GET /series/{id}` | the series page: metadata + issue list (cover, number, title, date, size, metadata-source badge, a reading-progress bar under the cover + "read: p. X of N (P%)" / "✓ read") |
 | `GET /series/{id}/edit` → `POST /series/{id}` | the series edit form (name, publisher, description) — admin only |

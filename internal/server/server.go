@@ -46,11 +46,12 @@ type Server struct {
 	effective  config.Settings
 	store      *store.Store
 	covers     *covers.Cache
-	// libraries lists the configured libraries in config order (empty when
-	// none is configured yet). scanners holds one Scanner per library, keyed
-	// by its Path — the same key stamped on series.library (see
-	// Store.FindOrCreateSeriesBy*). OPDS ignores both: it always serves one
-	// combined catalog across every library (see handleOPDSSeriesList).
+	// libMu guards libraries (in the order they were added; empty when none
+	// is configured yet) and scanners (one per library, keyed by its Path —
+	// the same key stamped on series.library, see Store.FindOrCreateSeriesBy*),
+	// which the admin panel changes at runtime (library.go). OPDS ignores
+	// both: it always serves one combined catalog across every library.
+	libMu     sync.RWMutex
 	libraries []libraryInfo
 	scanners  map[string]*library.Scanner
 	cv        *comicvine.Client // its key follows the settings (applySettings)
@@ -64,28 +65,6 @@ type Server struct {
 	login     *template.Template // standalone login page
 	sessions  *sessions
 	mux       *http.ServeMux
-}
-
-// libraryInfo identifies one configured library for the admin panel and the
-// main-menu switcher. Index is its position in config order, used as the
-// compact, URL-safe identifier in query strings (?lib=0) since Path itself
-// (an arbitrary filesystem path) is not; Path doubles as the scanners map key
-// and as the value stamped on series.library. Its display name is not stored
-// here — see Server.libraryName — since a rename (admin panel) must take
-// effect immediately, and this slice is built once at startup.
-type libraryInfo struct {
-	Index int
-	Path  string
-}
-
-// buildLibraries pairs every configured library path with its config-order
-// index.
-func buildLibraries(paths []string) []libraryInfo {
-	out := make([]libraryInfo, len(paths))
-	for i, p := range paths {
-		out[i] = libraryInfo{Index: i, Path: p}
-	}
-	return out
 }
 
 // libraryFolderName is a library's folder name ("D:/Comics/Marvel" ->
@@ -120,34 +99,31 @@ func (s *Server) libraryName(path string) string {
 	return libraryFolderName(path)
 }
 
-// New builds the server. The admin panel's settings are loaded from the
-// database (moving any still found in config.yaml there first, see
-// loadSettings).
-func New(cfg config.Config, st *store.Store, cv *covers.Cache, scanners map[string]*library.Scanner) (*Server, error) {
+// New builds the server. The admin panel's settings and libraries are loaded
+// from the database (moving any still found in config.yaml there first, see
+// loadSettings and loadLibraries).
+func New(cfg config.Config, st *store.Store, cv *covers.Cache) (*Server, error) {
 	s := &Server{
-		cfg:       cfg,
-		store:     st,
-		covers:    cv,
-		libraries: buildLibraries(cfg.LibraryPaths()),
-		scanners:  scanners,
-		cv:        comicvine.New(""),
-		scrape:    &scrapeJob{},
-		releases:  &releaseJob{},
-		sessions:  newSessions(),
-		mux:       http.NewServeMux(),
+		cfg:      cfg,
+		store:    st,
+		covers:   cv,
+		scanners: map[string]*library.Scanner{},
+		cv:       comicvine.New(""),
+		scrape:   &scrapeJob{},
+		releases: &releaseJob{},
+		sessions: newSessions(),
+		mux:      http.NewServeMux(),
 	}
 	if err := s.loadSettings(cfg.Legacy); err != nil {
 		return nil, fmt.Errorf("settings: %w", err)
+	}
+	if err := s.loadLibraries(cfg.Legacy); err != nil {
+		return nil, fmt.Errorf("libraries: %w", err)
 	}
 	if err := s.parseTemplates(); err != nil {
 		return nil, err
 	}
 	s.routes()
-	// After every file scan, issues of matched series missing ComicVine data
-	// get scraped automatically.
-	for _, sc := range scanners {
-		sc.SetCVUpdater(s.autoScrapeCV)
-	}
 	return s, nil
 }
 
@@ -166,8 +142,8 @@ func (s *Server) funcMap() template.FuncMap {
 		"opdsEnabled":  s.opdsOn,
 		"appVersion":   displayVersion,
 		"canRead":      canStreamPages, // in-browser reader works for CBZ/CBR only
-		"libraries":    func() []libraryInfo { return s.libraries },
-		"multiLibrary": func() bool { return len(s.libraries) > 1 },
+		"libraries":    s.libraryList,
+		"multiLibrary": func() bool { return len(s.libraryList()) > 1 },
 		"libraryName":  s.libraryName,
 		"releaseCheck": s.releases.status, // admin panel: the release-check job's state
 		"creatorURL":   creatorURL,
@@ -351,7 +327,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /admin/missing/delete", s.requireAdmin(s.handleAdminDeleteMissing))
 	s.mux.HandleFunc("POST /admin/config", s.requireAdmin(s.handleAdminSaveConfig))
 	s.mux.HandleFunc("POST /admin/config/test-comicvine", s.requireAdmin(s.handleAdminTestComicVine))
-	s.mux.HandleFunc("POST /admin/libraries/{index}/name", s.requireAdmin(s.handleAdminRenameLibrary))
+	s.mux.HandleFunc("POST /admin/libraries", s.requireAdmin(s.handleAdminAddLibrary))
+	s.mux.HandleFunc("POST /admin/libraries/{id}/name", s.requireAdmin(s.handleAdminRenameLibrary))
+	s.mux.HandleFunc("POST /admin/libraries/{id}/delete", s.requireAdmin(s.handleAdminRemoveLibrary))
 	// Always mounted; each answers 404 while switched off in the admin panel.
 	s.opdsRoutes()
 	s.kosyncRoutes()

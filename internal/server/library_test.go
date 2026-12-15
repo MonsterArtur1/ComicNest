@@ -2,14 +2,15 @@ package server
 
 import (
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"comicnest/internal/config"
 	"comicnest/internal/covers"
-	"comicnest/internal/library"
 	"comicnest/internal/store"
 )
 
@@ -51,12 +52,13 @@ func newMultiLibraryTestServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	cache := covers.New(coversDir)
-	cfg := config.Config{Port: 8080, Listen: "localhost", Libraries: []string{rootA, rootB}, DataDir: dir}
-	scanners := map[string]*library.Scanner{
-		rootA: library.NewScanner(st, cache, rootA),
-		rootB: library.NewScanner(st, cache, rootB),
+	cfg := config.Config{Port: 8080, Listen: "localhost", DataDir: dir}
+	for _, root := range []string{rootA, rootB} {
+		if _, err := st.AddLibrary(root); err != nil {
+			t.Fatal(err)
+		}
 	}
-	srv, err := New(cfg, st, cache, scanners)
+	srv, err := New(cfg, st, cache)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +76,11 @@ func TestAdminMultiLibraryLayout(t *testing.T) {
 	c := login(t, h, "admin", "adminpass")
 
 	body := get(t, h, "/admin", asUser(c)).Body.String()
-	for _, want := range []string{"LibA", "LibB", "scan-area-all", "scan-area-0", "scan-area-1", "All libraries"} {
+	wants := []string{"LibA", "LibB", "scan-area-all", "All libraries"}
+	for _, l := range srv.libraries {
+		wants = append(wants, "scan-area-"+strconv.FormatInt(l.ID, 10))
+	}
+	for _, want := range wants {
 		if !strings.Contains(body, want) {
 			t.Errorf("multi-library admin panel missing %q:\n%s", want, body)
 		}
@@ -103,7 +109,8 @@ func TestLibrarySwitcher(t *testing.T) {
 	h := srv.Handler()
 
 	rootA := srv.libraries[0].Path
-	rec := postForm(t, h, "/library", "lib=0")
+	idA := strconv.FormatInt(srv.libraries[0].ID, 10)
+	rec := postForm(t, h, "/library", "lib="+idA)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST /library: got %d\n%s", rec.Code, rec.Body)
 	}
@@ -113,8 +120,8 @@ func TestLibrarySwitcher(t *testing.T) {
 			libCookie = ck
 		}
 	}
-	if libCookie == nil || libCookie.Value != "0" {
-		t.Fatalf("expected %s cookie set to index 0, got %+v", libraryCookie, libCookie)
+	if libCookie == nil || libCookie.Value != idA {
+		t.Fatalf("expected %s cookie set to library %s, got %+v", libraryCookie, idA, libCookie)
 	}
 	if got := srv.libraries[0].Path; got != rootA {
 		t.Fatalf("sanity: libraries[0].Path = %q, want %q", got, rootA)
@@ -133,7 +140,7 @@ func TestLibrarySwitcher(t *testing.T) {
 		}
 	}
 
-	// An out-of-range index is rejected the same way.
+	// An unknown library ID is rejected the same way.
 	rec = postForm(t, h, "/library", "lib=99")
 	for _, ck := range rec.Result().Cookies() {
 		if ck.Name == libraryCookie && ck.Value != "" {
@@ -143,7 +150,7 @@ func TestLibrarySwitcher(t *testing.T) {
 }
 
 // TestAdminRenameLibrary checks that renaming a library persists an override
-// to config.yaml and applies immediately (admin heading, main-menu switcher)
+// to the database and applies immediately (admin heading, main-menu switcher)
 // without a restart, and that resubmitting the folder's own default name
 // clears the override again instead of storing a redundant one.
 func TestAdminRenameLibrary(t *testing.T) {
@@ -152,8 +159,9 @@ func TestAdminRenameLibrary(t *testing.T) {
 	mustCreateUser(t, srv.store, "admin", "adminpass", true)
 	c := login(t, h, "admin", "adminpass")
 	rootA := srv.libraries[0].Path
+	idA := strconv.FormatInt(srv.libraries[0].ID, 10)
 
-	rec := postAs(t, h, c, "/admin/libraries/0/name", "name=Marvel Comics")
+	rec := postAs(t, h, c, "/admin/libraries/"+idA+"/name", "name=Marvel Comics")
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("rename: got %d\n%s", rec.Code, rec.Body)
 	}
@@ -169,15 +177,166 @@ func TestAdminRenameLibrary(t *testing.T) {
 
 	// Submitting the folder's own default name clears the override again.
 	def := libraryFolderName(rootA)
-	if rec := postAs(t, h, c, "/admin/libraries/0/name", "name="+def); rec.Code != http.StatusSeeOther {
+	if rec := postAs(t, h, c, "/admin/libraries/"+idA+"/name", "name="+def); rec.Code != http.StatusSeeOther {
 		t.Fatalf("clear rename: got %d\n%s", rec.Code, rec.Body)
 	}
 	if got := srv.libraryName(rootA); got != def {
 		t.Errorf("libraryName(rootA) after clearing = %q, want %q", got, def)
 	}
 
-	// An out-of-range index is a 404, not a panic.
+	// An unknown library ID is a 404, not a panic.
 	if rec := postAs(t, h, c, "/admin/libraries/99/name", "name=x"); rec.Code != http.StatusNotFound {
-		t.Errorf("rename with bad index: got %d, want 404", rec.Code)
+		t.Errorf("rename with bad library ID: got %d, want 404", rec.Code)
 	}
+}
+
+// TestAdminLibrariesManage checks adding and removing libraries from the
+// Configuration tab: validation, applying without a restart (switcher,
+// scanners), and that removing one flags its issues missing.
+func TestAdminLibrariesManage(t *testing.T) {
+	srv := newMultiLibraryTestServer(t)
+	h := srv.Handler()
+	mustCreateUser(t, srv.store, "admin", "adminpass", true)
+	c := login(t, h, "admin", "adminpass")
+	rootA, rootB := srv.libraries[0].Path, srv.libraries[1].Path
+
+	body := get(t, h, "/admin?tab=config", asUser(c)).Body.String()
+	for _, want := range []string{"Libraries", rootA, rootB, `action="/admin/libraries"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Configuration tab missing %q", want)
+		}
+	}
+
+	newRoot := filepath.Join(filepath.Dir(rootA), "LibC")
+	for _, d := range []string{newRoot, filepath.Join(rootA, "Alpha")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range []struct{ path, want string }{
+		{"", "enter the path"},
+		{filepath.Join(newRoot, "nope"), "not found"},
+		{rootA, "already a library"},
+		{strings.ToUpper(rootA) + "/", "already a library"},
+		{filepath.Join(rootA, "Alpha"), "inside the library"},
+		{filepath.Dir(rootA), "is inside"},
+	} {
+		rec := postAs(t, h, c, "/admin/libraries", "path="+url.QueryEscape(bad.path))
+		if !strings.Contains(rec.Body.String(), bad.want) {
+			t.Errorf("add %q: want an error containing %q, got %d", bad.path, bad.want, rec.Code)
+		}
+	}
+	if n := len(srv.libraryList()); n != 2 {
+		t.Fatalf("rejected adds changed the list: %d libraries", n)
+	}
+
+	rec := postAs(t, h, c, "/admin/libraries", "path="+url.QueryEscape(newRoot))
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("add library: %d\n%s", rec.Code, rec.Body)
+	}
+	libs := srv.libraryList()
+	if len(libs) != 3 || libs[2].Path != newRoot {
+		t.Fatalf("libraries after add = %+v", libs)
+	}
+	if _, ok := srv.scannerFor(newRoot); !ok {
+		t.Error("the new library should have a scanner at once")
+	}
+	if home := get(t, h, "/", asUser(c)).Body.String(); !strings.Contains(home, "LibC") {
+		t.Error("the main-menu switcher should list the new library at once")
+	}
+
+	// Removing library A flags its issue missing and drops its scanner.
+	idA := strconv.FormatInt(libs[0].ID, 10)
+	if rec := postAs(t, h, c, "/admin/libraries/"+idA+"/delete", ""); rec.Code != http.StatusSeeOther {
+		t.Fatalf("remove library: %d\n%s", rec.Code, rec.Body)
+	}
+	if _, ok := srv.scannerFor(rootA); ok {
+		t.Error("the removed library's scanner should be gone")
+	}
+	if n, err := srv.store.CountMissingIssues(); err != nil || n != 1 {
+		t.Errorf("missing issues after removing library A = %d, %v; want 1", n, err)
+	}
+	if rec := postAs(t, h, c, "/admin/libraries/999/delete", ""); !strings.Contains(rec.Body.String(), "unknown library") {
+		t.Errorf("removing an unknown library: %d", rec.Code)
+	}
+
+	// The list is in the database: a new server has it.
+	again, err := New(srv.cfg, srv.store, srv.covers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := again.libraryPaths(); len(got) != 2 || got[0] != rootB || got[1] != newRoot {
+		t.Errorf("libraries after restart = %v", got)
+	}
+}
+
+// TestLibrariesSeed checks the one-time seeding of an empty libraries table:
+// from an older config.yaml first, else from COMICNEST_LIBRARY, and never
+// again once done (so removing every library sticks).
+func TestLibrariesSeed(t *testing.T) {
+	newStore := func(t *testing.T) (*store.Store, *covers.Cache, string) {
+		dir := t.TempDir()
+		st, err := store.Open(filepath.Join(dir, "db.sqlite"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+		return st, covers.New(filepath.Join(dir, "covers")), dir
+	}
+
+	t.Run("config.yaml", func(t *testing.T) {
+		t.Setenv(config.EnvInitialLibrary, "/from-env")
+		st, cache, dir := newStore(t)
+		cfg := config.Config{DataDir: dir}
+		one := "/ignored"
+		cfg.Legacy.Library = &one
+		cfg.Legacy.Libraries = []string{"/a", "/b"}
+		srv, err := New(cfg, st, cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := srv.libraryPaths(); len(got) != 2 || got[0] != "/a" || got[1] != "/b" {
+			t.Fatalf("seeded from config.yaml = %v, want [/a /b]", got)
+		}
+		// Removing everything sticks across a restart, config.yaml notwithstanding.
+		for _, l := range srv.libraryList() {
+			if _, err := srv.removeLibrary(l.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		again, err := New(cfg, st, cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := again.libraryPaths(); len(got) != 0 {
+			t.Errorf("libraries came back after removal: %v", got)
+		}
+		if _, ok := again.scannerFor(""); !ok {
+			t.Error("with no library, the placeholder scanner should exist")
+		}
+	})
+
+	t.Run("env", func(t *testing.T) {
+		t.Setenv(config.EnvInitialLibrary, "/comics")
+		st, cache, dir := newStore(t)
+		srv, err := New(config.Config{DataDir: dir}, st, cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := srv.libraryPaths(); len(got) != 1 || got[0] != "/comics" {
+			t.Errorf("seeded from %s = %v", config.EnvInitialLibrary, got)
+		}
+	})
+
+	t.Run("nothing", func(t *testing.T) {
+		t.Setenv(config.EnvInitialLibrary, "")
+		st, cache, dir := newStore(t)
+		srv, err := New(config.Config{DataDir: dir}, st, cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := srv.libraryPaths(); len(got) != 0 {
+			t.Errorf("no source, yet libraries = %v", got)
+		}
+	})
 }

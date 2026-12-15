@@ -31,8 +31,9 @@ LABEL org.opencontainers.image.title="ComicNest" \
 COPY --from=build /out/comicnest /comicnest
 COPY config_example.yaml /config_example.yaml
 
-# Defaults for the container layout; config.yaml (created on first start in
-# /config) holds everything else: accounts, ComicVine key, OPDS, page size.
+# Defaults for the container layout. COMICNEST_LIBRARY only makes /comics the
+# first library of a fresh install; libraries, accounts and the other settings
+# are managed in the admin panel (stored in /data).
 ENV COMICNEST_CONFIG=/config/config.yaml \
     COMICNEST_LISTEN=0.0.0.0 \
     COMICNEST_LIBRARY=/comics \

@@ -227,7 +227,7 @@ func TestContinueReadingLinksNextUnreadOwnedIssue(t *testing.T) {
 	srv, _ := newTestServer(t, false)
 	h := srv.Handler()
 	sid := int64(1)
-	second := &store.Issue{SeriesID: sid, Path: filepath.Join(srv.cfg.Library, "Saga 057.cbz"), IssueNumber: "57",
+	second := &store.Issue{SeriesID: sid, Path: filepath.Join(srv.libraries[0].Path, "Saga 057.cbz"), IssueNumber: "57",
 		MetadataSource: store.SourceFilename, FilePages: 3}
 	writeTestCBZ(t, second.Path, 3)
 	if err := srv.store.InsertIssue(second); err != nil {

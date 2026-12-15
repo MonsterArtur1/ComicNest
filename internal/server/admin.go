@@ -235,8 +235,8 @@ func (s *Server) adminPageData(tab string) (adminData, error) {
 		Config:       s.adminConfigView(),
 	}
 
-	if len(s.libraries) > 1 {
-		for _, lib := range s.libraries {
+	if libs := s.libraryList(); len(libs) > 1 {
+		for _, lib := range libs {
 			stats, err := s.store.LibraryStats(lib.Path)
 			if err != nil {
 				return adminData{}, err
@@ -643,12 +643,12 @@ func (s *Server) handleAdminSaveConfig(w http.ResponseWriter, r *http.Request) {
 // override instead of storing a redundant one. Takes effect immediately, no
 // restart needed (see Server.libraryName).
 func (s *Server) handleAdminRenameLibrary(w http.ResponseWriter, r *http.Request) {
-	idx, err := strconv.Atoi(r.PathValue("index"))
-	if err != nil || idx < 0 || idx >= len(s.libraries) {
+	lib, ok := s.libraryByID(r.PathValue("id"))
+	if !ok {
 		s.notFound(w, r)
 		return
 	}
-	path := s.libraries[idx].Path
+	path := lib.Path
 	name := strings.TrimSpace(r.FormValue("name"))
 	if name == libraryFolderName(path) {
 		name = ""

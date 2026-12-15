@@ -38,7 +38,7 @@
         <select name="lib" onchange="this.form.submit()" title="Switch library">
             <option value="" {{if eq $current ""}}selected{{end}}>All libraries</option>
             {{range libraries}}
-            <option value="{{.Index}}" {{if eq .Path $current}}selected{{end}}>{{libraryName .Path}}</option>
+            <option value="{{.ID}}" {{if eq .Path $current}}selected{{end}}>{{libraryName .Path}}</option>
             {{end}}
         </select>
     </form>

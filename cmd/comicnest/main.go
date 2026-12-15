@@ -11,7 +11,6 @@ import (
 
 	"comicnest/internal/config"
 	"comicnest/internal/covers"
-	"comicnest/internal/library"
 	"comicnest/internal/server"
 	"comicnest/internal/store"
 )
@@ -60,23 +59,6 @@ func main() {
 	}
 	defer st.Close()
 
-	libPaths := cfg.LibraryPaths()
-	if len(libPaths) > 1 {
-		log.Printf("libraries: %d configured", len(libPaths))
-		for _, p := range libPaths {
-			log.Printf("  - %s", p)
-		}
-	} else {
-		log.Printf("library: %s", cfg.Library)
-	}
-	// A library removed from config.yaml has no Scanner anymore, so nothing
-	// would ever notice its files are no longer reachable — flag its issues
-	// missing now, the same way a scan flags a file that vanished from disk.
-	if n, err := st.MarkOrphanedLibrariesMissing(libPaths); err != nil {
-		log.Printf("startup: marking orphaned library issues missing: %v", err)
-	} else if n > 0 {
-		log.Printf("startup: %d issue(s) from a library no longer in config.yaml marked missing (see the admin panel's Missing files section)", n)
-	}
 	log.Printf("database: %s", dbPath)
 	userCount, err := st.CountUsers()
 	if err != nil {
@@ -88,19 +70,7 @@ func main() {
 		log.Printf("users: none yet — app runs open; the first visitor is an anonymous admin who can create one at /admin")
 	}
 	coverCache := covers.New(coversDir)
-	// A scanner per configured library; with none configured, a single
-	// placeholder scanner (root "") keeps the "set the library path" error
-	// surfacing in the UI exactly as before multi-library support existed.
-	scanners := make(map[string]*library.Scanner)
-	if len(libPaths) == 0 {
-		scanners[""] = library.NewScanner(st, coverCache, "")
-	} else {
-		for _, p := range libPaths {
-			scanners[p] = library.NewScanner(st, coverCache, p)
-		}
-	}
-
-	srv, err := server.New(cfg, st, coverCache, scanners)
+	srv, err := server.New(cfg, st, coverCache)
 	if err != nil {
 		log.Fatalf("server: %v", err)
 	}

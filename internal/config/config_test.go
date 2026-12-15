@@ -150,33 +150,30 @@ func TestPanelDetectionSettings(t *testing.T) {
 	}
 }
 
-func TestLibraryPaths(t *testing.T) {
+// library/libraries are read only as Legacy, the way older versions did.
+func TestLegacyLibraryPaths(t *testing.T) {
 	cfg, err := load(t, "library: /comics\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.LibraryPaths(); len(got) != 1 || got[0] != "/comics" {
-		t.Errorf("LibraryPaths() with only `library` set = %v", got)
+	if got := cfg.Legacy.LibraryPaths(); len(got) != 1 || got[0] != "/comics" || !cfg.Legacy.HasLibraries() {
+		t.Errorf("only `library` set = %v", got)
 	}
 
-	cfg, err = load(t, "library: /ignored\nlibraries:\n  - /a\n  - /b\n")
+	cfg, err = load(t, "library: /ignored\nlibraries:\n  - /a\n  - \" \"\n  - /b\n  - /A\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.LibraryPaths(); len(got) != 2 || got[0] != "/a" || got[1] != "/b" {
-		t.Errorf("LibraryPaths() with `libraries` set = %v, want [/a /b]", got)
+	if got := cfg.Legacy.LibraryPaths(); len(got) != 2 || got[0] != "/a" || got[1] != "/b" {
+		t.Errorf("`libraries` set = %v, want [/a /b] (blank and duplicate dropped)", got)
 	}
 
 	cfg, err = load(t, "port: 8080\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.LibraryPaths(); got != nil {
-		t.Errorf("LibraryPaths() with nothing set = %v, want nil", got)
-	}
-
-	if _, err := load(t, "libraries:\n  - /a\n  - /A\n"); err == nil {
-		t.Error("duplicate library paths (case-insensitive) should be a config error")
+	if got := cfg.Legacy.LibraryPaths(); got != nil || cfg.Legacy.HasLibraries() {
+		t.Errorf("nothing set = %v", got)
 	}
 }
 
@@ -188,11 +185,11 @@ func TestEnvOverrides(t *testing.T) {
 	t.Setenv("COMICNEST_COMICVINE_API_KEY", "k-from-env")
 
 	// Existing file: env wins over file values.
-	cfg, err := load(t, "port: 8080\nlisten: localhost\nlibrary: D:/x\n")
+	cfg, err := load(t, "port: 8080\nlisten: localhost\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Listen != "0.0.0.0" || cfg.Library != "/comics" || cfg.DataDir != "/data" || cfg.Port != 9090 {
+	if cfg.Listen != "0.0.0.0" || cfg.DataDir != "/data" || cfg.Port != 9090 {
 		t.Errorf("env overrides not applied: %+v", cfg)
 	}
 
@@ -203,13 +200,14 @@ func TestEnvOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(path)
-	for _, want := range []string{"listen: 0.0.0.0", "library: /comics", "data_dir: /data", "port: 9090"} {
+	for _, want := range []string{"listen: 0.0.0.0", "data_dir: /data", "port: 9090"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("created config missing %q:\n%s", want, raw)
 		}
 	}
-	// A setting's env value (here the API key) is never written to the file.
-	if strings.Contains(string(raw), "k-from-env") {
+	// A setting's env value (here the API key) and the initial library are
+	// never written to the file.
+	if strings.Contains(string(raw), "k-from-env") || strings.Contains(string(raw), "/comics") {
 		t.Errorf("created config holds the env API key:\n%s", raw)
 	}
 
