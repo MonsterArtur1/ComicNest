@@ -4,7 +4,6 @@ import (
 	"log"
 	"math"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -100,27 +99,29 @@ type scanHistoryView struct {
 	ProblemScans   int // scans with problems or an error
 }
 
-// adminConfig is the subset of config.yaml the admin panel can edit, plus
-// whether each field is currently pinned by a COMICNEST_* environment
-// variable (in which case editing it here has no effect until that variable
-// is unset — see SPECIFICATION on env overrides).
+// adminConfig is the Configuration tab's form: the settings stored in the
+// database (config.Settings), plus whether each is pinned by a COMICNEST_*
+// environment variable. A pinned field is shown disabled with the value in
+// effect (the API key itself is never echoed) and a save keeps its stored
+// value — so an environment value never ends up in the database.
 type adminConfig struct {
 	ComicVineAPIKey    string
 	ComicVineEnvPinned bool
 	OPDSEnabled        bool
 	OPDSEnvPinned      bool
+	KosyncEnabled      bool
+	KosyncEnvPinned    bool
 	PageSize           int
 	PageSizeEnvPinned  bool
-	// ComicVineRestartPending and OPDSRestartPending are true when the saved
-	// value differs from what's actually running (the ComicVine client and
-	// OPDS routes are built once at startup) — the admin panel banners this
-	// until the app is restarted and the two converge again.
-	ComicVineRestartPending bool
-	OPDSRestartPending      bool
-	// KOReader sync (kosync): same semantics as the OPDS fields above.
-	KosyncEnabled        bool
-	KosyncEnvPinned      bool
-	KosyncRestartPending bool
+
+	// Guided View panel detection.
+	PanelSensitivity           string
+	PanelSensitivities         []string
+	PanelSensitivityEnvPinned  bool
+	PanelGutterTolerance       int
+	PanelGutterTolerancePinned bool
+	PanelMinArea               float64
+	PanelMinAreaPinned         bool
 }
 
 // cvTestResult is the outcome of a "Test Connection" check, shown inline
@@ -234,8 +235,8 @@ func (s *Server) adminPageData(tab string) (adminData, error) {
 		Config:       s.adminConfigView(),
 	}
 
-	if len(s.libraries) > 1 {
-		for _, lib := range s.libraries {
+	if libs := s.libraryList(); len(libs) > 1 {
+		for _, lib := range libs {
 			stats, err := s.store.LibraryStats(lib.Path)
 			if err != nil {
 				return adminData{}, err
@@ -263,28 +264,32 @@ func (s *Server) adminPageData(tab string) (adminData, error) {
 	return data, nil
 }
 
-// adminConfigView reads the current admin-editable settings, noting which
-// ones are pinned by a COMICNEST_* environment variable and therefore can't
-// really be changed from here.
+// adminConfigView reads the settings for the Configuration tab (see
+// adminConfig).
 func (s *Server) adminConfigView() adminConfig {
-	cfg := s.config()
-	envSet := func(key string) bool {
-		v, ok := os.LookupEnv(config.EnvPrefix + key)
-		return ok && v != ""
+	eff := s.settings()
+	v := adminConfig{
+		ComicVineAPIKey:    s.storedSettings().ComicVineAPIKey,
+		ComicVineEnvPinned: config.SettingEnvPinned(config.KeyComicVineAPIKey),
+		OPDSEnabled:        eff.OPDSEnabled,
+		OPDSEnvPinned:      config.SettingEnvPinned(config.KeyOPDSEnabled),
+		KosyncEnabled:      eff.KosyncEnabled,
+		KosyncEnvPinned:    config.SettingEnvPinned(config.KeyKosyncEnabled),
+		PageSize:           eff.PageSize,
+		PageSizeEnvPinned:  config.SettingEnvPinned(config.KeyPageSize),
+
+		PanelSensitivity:           eff.PanelSensitivity,
+		PanelSensitivities:         config.PanelSensitivities,
+		PanelSensitivityEnvPinned:  config.SettingEnvPinned(config.KeyPanelSensitivity),
+		PanelGutterTolerance:       eff.PanelGutterTolerance,
+		PanelGutterTolerancePinned: config.SettingEnvPinned(config.KeyPanelGutterTolerance),
+		PanelMinArea:               eff.PanelMinArea,
+		PanelMinAreaPinned:         config.SettingEnvPinned(config.KeyPanelMinArea),
 	}
-	return adminConfig{
-		ComicVineAPIKey:         cfg.ComicVineAPIKey,
-		ComicVineEnvPinned:      envSet("COMICVINE_API_KEY"),
-		OPDSEnabled:             cfg.OPDSEnabled,
-		OPDSEnvPinned:           envSet("OPDS_ENABLED"),
-		PageSize:                cfg.PageSize,
-		PageSizeEnvPinned:       envSet("PAGE_SIZE"),
-		ComicVineRestartPending: cfg.ComicVineAPIKey != s.activeComicVineAPIKey,
-		OPDSRestartPending:      cfg.OPDSEnabled != s.opdsRoutesRegistered,
-		KosyncEnabled:           cfg.KosyncEnabled,
-		KosyncEnvPinned:         envSet("KOSYNC_ENABLED"),
-		KosyncRestartPending:    cfg.KosyncEnabled != s.kosyncRoutesRegistered,
+	if v.ComicVineEnvPinned {
+		v.ComicVineAPIKey = ""
 	}
+	return v
 }
 
 // newScanHistoryView formats store.ScanHistoryEntry rows (newest first) for
@@ -586,21 +591,46 @@ func (s *Server) handleAdminDeleteMissing(w http.ResponseWriter, r *http.Request
 	http.Redirect(w, r, "/admin", http.StatusSeeOther)
 }
 
-// handleAdminSaveConfig persists the admin-editable subset of config.yaml
-// (ComicVine key, OPDS toggle, page size). The page size takes effect on the
-// next request; the ComicVine key and OPDS toggle need a restart (the
-// client and routes are built once at startup).
+// handleAdminSaveConfig saves the Configuration tab's settings to the
+// database; they apply at once (see settings.go). A field pinned by its
+// environment variable keeps its stored value.
 func (s *Server) handleAdminSaveConfig(w http.ResponseWriter, r *http.Request) {
-	apiKey := strings.TrimSpace(r.FormValue("comicvine_api_key"))
-	opdsEnabled := r.FormValue("opds_enabled") != ""
-	pageSize, err := strconv.Atoi(strings.TrimSpace(r.FormValue("page_size")))
-	if err != nil || pageSize < 0 {
-		s.renderAdminError(w, r, "Series per page must be a non-negative number (0 = no pagination).")
-		return
+	next := s.storedSettings()
+	if !config.SettingEnvPinned(config.KeyComicVineAPIKey) {
+		next.ComicVineAPIKey = strings.TrimSpace(r.FormValue("comicvine_api_key"))
 	}
-	updated := s.setEditableConfig(apiKey, opdsEnabled, pageSize)
-	updated = s.setKosyncEnabled(r.FormValue("kosync_enabled") != "")
-	if err := config.Save(s.configPath, updated); err != nil {
+	if !config.SettingEnvPinned(config.KeyOPDSEnabled) {
+		next.OPDSEnabled = r.FormValue("opds_enabled") != ""
+	}
+	if !config.SettingEnvPinned(config.KeyKosyncEnabled) {
+		next.KosyncEnabled = r.FormValue("kosync_enabled") != ""
+	}
+	if !config.SettingEnvPinned(config.KeyPageSize) {
+		pageSize, err := strconv.Atoi(strings.TrimSpace(r.FormValue("page_size")))
+		if err != nil || pageSize < 0 {
+			s.renderAdminError(w, r, "Series per page must be a non-negative number (0 = no pagination).")
+			return
+		}
+		next.PageSize = pageSize
+	}
+	for _, f := range []struct{ key, form, label string }{
+		{config.KeyPanelSensitivity, "panel_sensitivity", "Panel detection sensitivity"},
+		{config.KeyPanelGutterTolerance, "panel_gutter_tolerance", "Gutter tolerance"},
+		{config.KeyPanelMinArea, "panel_min_area", "Minimum panel area"},
+	} {
+		if config.SettingEnvPinned(f.key) {
+			continue
+		}
+		v := strings.TrimSpace(r.FormValue(f.form))
+		if v == "" && f.key != config.KeyPanelSensitivity {
+			v = "0" // an emptied advanced field means automatic
+		}
+		if err := next.Set(f.key, v); err != nil {
+			s.renderAdminError(w, r, f.label+": "+err.Error()+".")
+			return
+		}
+	}
+	if err := s.saveSettings(next); err != nil {
 		s.serverError(w, err)
 		return
 	}
@@ -613,12 +643,12 @@ func (s *Server) handleAdminSaveConfig(w http.ResponseWriter, r *http.Request) {
 // override instead of storing a redundant one. Takes effect immediately, no
 // restart needed (see Server.libraryName).
 func (s *Server) handleAdminRenameLibrary(w http.ResponseWriter, r *http.Request) {
-	idx, err := strconv.Atoi(r.PathValue("index"))
-	if err != nil || idx < 0 || idx >= len(s.libraries) {
+	lib, ok := s.libraryByID(r.PathValue("id"))
+	if !ok {
 		s.notFound(w, r)
 		return
 	}
-	path := s.libraries[idx].Path
+	path := lib.Path
 	name := strings.TrimSpace(r.FormValue("name"))
 	if name == libraryFolderName(path) {
 		name = ""
@@ -631,10 +661,13 @@ func (s *Server) handleAdminRenameLibrary(w http.ResponseWriter, r *http.Request
 }
 
 // handleAdminTestComicVine checks a ComicVine API key against the live API,
-// without saving it — so a bad key is caught before it's written to
-// config.yaml (and before it would otherwise only surface at scrape time).
+// without saving it — so a bad key is caught before it's saved (and before
+// it would otherwise only surface at scrape time).
 func (s *Server) handleAdminTestComicVine(w http.ResponseWriter, r *http.Request) {
 	apiKey := strings.TrimSpace(r.FormValue("comicvine_api_key"))
+	if config.SettingEnvPinned(config.KeyComicVineAPIKey) {
+		apiKey = s.settings().ComicVineAPIKey // the field is disabled: test the key in effect
+	}
 	result := testComicVineKey(apiKey)
 
 	if r.Header.Get("HX-Request") == "true" {
@@ -647,7 +680,9 @@ func (s *Server) handleAdminTestComicVine(w http.ResponseWriter, r *http.Request
 		return
 	}
 	data.CVTest = &result
-	data.Config.ComicVineAPIKey = apiKey // echo what was just tested, not the saved value
+	if !data.Config.ComicVineEnvPinned {
+		data.Config.ComicVineAPIKey = apiKey // echo what was just tested, not the saved value
+	}
 	s.render(w, r, "admin.html", data)
 }
 

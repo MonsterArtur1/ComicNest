@@ -70,51 +70,78 @@ ComicNextClaude/
 └── data/                        # runtime: database.sqlite, covers/ (gitignored)
 ```
 
-## 4. Configuration (`config.yaml`)
+## 4. Configuration (`config.yaml` and the admin panel's settings)
+
+`config.yaml` holds only what the process needs before it can open its database and listen
+(changes need a restart):
 
 ```yaml
 port: 8080
-listen: localhost              # "0.0.0.0" = reachable from the local network (needed by OPDS readers)
-library: "D:/Library"          # comic library root
+listen: localhost              # "0.0.0.0" = reachable from the local network (needed by OPDS readers and KOReader sync)
 data_dir: "./data"             # sqlite database + cover cache
-comicvine_api_key: ""          # empty = ComicVine features disabled (the UI says so)
-opds_enabled: false            # OPDS catalog under /opds (see §9a)
-page_size: 60                  # series tiles per library page; 0 = no pagination
-panel_detection:               # Guided View panel detector (internal/panels)
-  sensitivity: normal          # low | normal | high (COMICNEST_PANEL_SENSITIVITY)
-  # gutter_tolerance: 0        # advanced: gutter colour tolerance, 0..128 gray levels; 0 = automatic
-  # min_panel_area: 0          # advanced: smallest panel, fraction of the page area; 0 = sensitivity default
 ```
 
 When the file is missing, the app writes a default config and logs instructions to fill it in.
 User accounts are **not** part of this file — they live in the database and are managed from the
 admin panel in the browser (`/admin`, see below), not by editing YAML.
 
-**Panel detection (`panel_detection`).** Maps to `panels.Options` for the guided view (§9, the
-`/issues/{id}/pages/{n}/panels` endpoint). `sensitivity` picks a preset — low: cut bands ≥95% gutter, erosion 1 px, smallest
-panel 2% of the page; normal (default, also empty): ≥85%, 2 px, 1.2%; high: ≥75%, 3 px, 0.8%.
-`gutter_tolerance` and `min_panel_area` override single parameters (0 = preset/automatic);
-`config.Load` rejects unknown sensitivities and out-of-range values. Read at request time, but
-only edited in the file (restart). Cached layouts carry a hash of the effective options, so a
-change recomputes them lazily. For tuning on real comics, `cmd/panelsdebug` (developer tool, not
+**Settings (admin panel → Configuration).** `config.Settings`: the ComicVine API key (`""` =
+ComicVine features disabled, the UI says so), `opds_enabled` (OPDS catalog, §9a, default false),
+`kosync_enabled` (KOReader sync, §9b, default false), `page_size` (series tiles per library
+page, default 60, 0 = no pagination) and the Guided View panel detector (`panel_sensitivity`,
+`panel_gutter_tolerance`, `panel_min_area`, below). Stored in the `settings` table (key/value text, a missing
+row = the default; `Store.GetSettings`/`SetSettings`), edited at `POST /admin/config` and applied at
+once with no restart (`Server.applySettings`): the ComicVine client takes the new key
+(`comicvine.Client.SetAPIKey`, the rate limit stays shared), the OPDS and `/kosync` routes are
+always mounted and answer the catch-all 404 while switched off (`Server.whenEnabled`), and the page
+size is read per request. `COMICNEST_COMICVINE_API_KEY`, `COMICNEST_OPDS_ENABLED`,
+`COMICNEST_KOSYNC_ENABLED`, `COMICNEST_PAGE_SIZE`, `COMICNEST_PANEL_SENSITIVITY`,
+`COMICNEST_PANEL_GUTTER_TOLERANCE` and `COMICNEST_PANEL_MIN_AREA` override the stored value
+(`Settings.ApplyEnv`; an invalid one stops the startup); such a field is shown disabled in the
+panel (the key itself is never echoed) and a save keeps its stored value, so an environment value
+is never written to the database. *Migration:* these were `config.yaml` keys (the panel ones as
+the `panel_detection` section: `sensitivity`, `gutter_tolerance`, `min_panel_area`); the file is
+still parsed for them (`Config.Legacy`; a value the panel would reject is skipped), and at startup (`Server.loadSettings`) a key present in
+the file but not in the database is moved into the database, while one the database already has
+is ignored — both are logged with a request to delete the key from the file. The app never writes
+`config.yaml` except to create the default one.
+
+**Panel detection (admin panel settings).** Maps to `panels.Options` for the guided view (§9, the
+`/issues/{id}/pages/{n}/panels` endpoint; `Server.panelOptions`). `panel_sensitivity` picks a
+preset — low: cut bands ≥95% gutter, erosion 1 px, smallest panel 2% of the page; normal (default,
+also empty): ≥85%, 2 px, 1.2%; high: ≥75%, 3 px, 0.8%. `panel_gutter_tolerance` (0..128) and
+`panel_min_area` (0..0.5) override single parameters (0 = preset/automatic), shown under
+"Advanced" in the form; `Settings.Set` rejects unknown sensitivities and out-of-range values.
+Read at request time, so a change applies at once; cached layouts carry a hash of the effective
+options, so a change recomputes them lazily. For tuning on real comics, `cmd/panelsdebug` (developer tool, not
 shipped) renders overlay PNGs of the detected panels and scores the detector against a
 hand-made ground-truth JSON (`-eval`, precision/recall/F1 at IoU ≥ 0.5, worst pages listed).
 
-**Multiple libraries (`libraries`).** An optional `libraries: []string` list of library root
-paths. When set, it takes precedence over `library` and splits the catalog into that many
-independent libraries, one per path; when absent or empty, `library` (if set) is used as the sole
-library, so existing single-folder configs are unaffected. `Config.LibraryPaths()` is the one
-method everything else calls to get the effective list, so the two config styles are
-indistinguishable past that point. Each library gets its own `library.Scanner` instance
-(`cmd/comicnest/main.go`, `Server.scanners map[string]*library.Scanner` keyed by root path) and
-its own `series.library` / `scan_history.library` stamp (§5); a scan of one library never touches
+**Libraries (admin panel → Configuration → Libraries).** The comic folders live in the
+`libraries` table (`id` — the stable identifier in `?lib=` and the switcher cookie —, `path` stored
+exactly as entered, since it is the `series.library` stamp; migration 22, `Store.ListLibraries`/
+`AddLibrary`/`RemoveLibrary`), listed in the order they were added. `POST /admin/libraries` adds
+one (`Server.addLibrary`: an existing directory on the server, not the same as, inside or around
+another library — compared case-insensitively on the cleaned path), `POST
+/admin/libraries/{id}/delete` removes one (refused while it is being scanned; its present issues
+are flagged missing in the same transaction, for the Missing files section). Both apply at once:
+`Server.setLibraries` swaps the list and `Server.scanners` (one `library.Scanner` per root path,
+under `Server.libMu`; a library that stays keeps its scanner and scan status; with no library a
+placeholder scanner with root `""` reports "no library folder yet"). Each library has its own
+`series.library` / `scan_history.library` stamp (§5); a scan of one library never touches
 another's catalog (§6). More than one library also turns on the admin panel's per-library sections
-and the main-menu library switcher (below, and §9). `libraries` has no `COMICNEST_*` override —
-only the single-library `library` key does, via `COMICNEST_LIBRARY`.
+and the main-menu library switcher (below, and §9). *Seeding / migration* (`Server.loadLibraries`,
+once — marked by the `libraries_initialized` key in `settings`, so removing every library
+sticks): an empty table is filled from an older `config.yaml`'s `libraries` (else `library`,
+`Config.Legacy`), else from `COMICNEST_LIBRARY` (the Docker image's `/comics`); later starts
+ignore both (a leftover `library`/`libraries` in the file is logged with a request to delete it).
+At every start, issues of series stamped with a library that is no longer configured are flagged
+missing (`Store.MarkOrphanedLibrariesMissing`), as before.
 
 **The `config_example.yaml` file** (at the repo root, versioned) is the template shown to users
-and the single full list of options: every key there has a comment saying what it does and what
-values it accepts. **Rule:** every config change (a new key, a rename or a default-value change,
+and the single full list of `config.yaml` options (its header also names the admin panel's
+settings and their environment variables): every key there has a comment saying what it does and
+what values it accepts. **Rule:** every config change (a new key, a rename or a default-value change,
 a removal) goes into `config_example.yaml` with a description in the same commit — and into the
 block above and into the README. The real `config.yaml` (with the API key) stays in `.gitignore`.
 The API key **never goes into the code** (the old project hardcoded it — see §10).
@@ -151,8 +178,8 @@ missing files, scan history; per library in multi-library mode), **Users** (`/ad
 panel (`adminData.Tab`, picked by `adminTabFor`). A form post redirects back to its tab
 (`adminURL`), and a validation error re-renders the tab owning the endpoint (`/admin/users…` →
 Users, `/admin/config…` → Configuration). The tab strip carries small badges: the missing-file count
-on Library, the account count on Users, and "!" on Configuration while a restart is pending (the
-restart banner itself shows on every tab).
+on Library and the account count on Users. Nothing on the Configuration tab needs a restart (see
+Settings above).
 
 *Account management* (Users tab, admin only): an account table (login, ✓ for admins, last login —
 "never" when empty, creation date) with grant/revoke admin, change password and delete actions,
@@ -176,7 +203,7 @@ column shows that scan's summary (pure CSS), clicking jumps to its table row (`#
 `:target`).
 Rows recorded before migration 14 show "—" for changes (their counters are unknown, not zero).
 
-With more than one library configured (`libraries`, above), this becomes one block per library —
+With more than one library configured (§4, Libraries), this becomes one block per library —
 its own Statistics, its own "Scan Library" button and status, and its own Scan History — plus a
 top "Scan All Libraries" button that scans every library (`POST /scan?lib=all`). With 0 or 1
 libraries configured, the panel looks exactly as described above: no visual change for existing
@@ -184,7 +211,7 @@ single-library installs.
 
 **Library pagination (`page_size`).** The home view splits the filtered series list into pages of
 `page_size` tiles (default 60; `?page=N` parameter, sort and filter preserved in pager links). `0`
-disables pagination; a negative value is a config error. Does not apply to OPDS (a fixed 50
+disables pagination; the admin panel rejects a negative value. An admin-panel setting (§4). Does not apply to OPDS (a fixed 50
 entries).
 
 The server listens on `localhost` only by default. `listen: 0.0.0.0` exposes the app on the local
@@ -193,9 +220,10 @@ since without any accounts the UI (including metadata editing) is open to anyone
 
 **Config path and environment variables.** The file location comes from the `-config` flag, then
 `$COMICNEST_CONFIG`, defaulting to `./config.yaml`. The variables `COMICNEST_LISTEN`,
-`COMICNEST_PORT`, `COMICNEST_LIBRARY`, `COMICNEST_DATA_DIR`, `COMICNEST_COMICVINE_API_KEY`,
-`COMICNEST_OPDS_ENABLED` and `COMICNEST_PAGE_SIZE` override values from the file
-(`Config.applyEnv`; an empty value means "not set", a wrong type is a startup error). When the file
+`COMICNEST_PORT` and `COMICNEST_DATA_DIR` override values from the file (`Config.applyEnv`; an
+empty value means "not set", a wrong type is a startup error); the admin panel's settings have
+their own overrides (Settings, above), and `COMICNEST_LIBRARY` only seeds the first library
+(Libraries, above). When the file
 doesn't exist, the default config that gets created already carries values from the environment.
 Accounts have no equivalent in the file or the environment — they live only in the database. The
 environment-variable mechanism exists mainly for Docker (§4a), but works everywhere.
@@ -214,7 +242,9 @@ belong to a user account (Synology: UID 1026, GID 100), and the fixed `nonroot` 
 image had no write access to them.
 The image sets `COMICNEST_CONFIG=/config/config.yaml`, `COMICNEST_LISTEN=0.0.0.0`,
 `COMICNEST_LIBRARY=/comics`, `COMICNEST_DATA_DIR=/data`, so the three volumes (`/comics`
-read-only, `/config`, `/data`) are enough, and the first start creates a working `config.yaml`.
+read-only, `/config`, `/data`) are enough: the first start creates a working `config.yaml` and
+makes `/comics` the first library. More collections are further volumes added under Configuration
+→ Libraries.
 `GET /healthz` (outside login and the request log) returns `ok`; `comicnest -healthcheck` polls it
 over `127.0.0.1:port` and exits 0/1 — that's the `HEALTHCHECK` in `docker-compose.yml`, since the
 image has no `curl`. Publishing: the `docker` job in `.github/workflows/go.yml` builds
@@ -308,7 +338,7 @@ libraries" until its library is next scanned. Written by `FindOrCreateSeriesByFo
 
 **Library names** (migration 13): the `library_names` table (`path` primary key, `name`) holds a
 library's display-name override, set from the admin panel's per-library "Rename" field (`POST
-/admin/libraries/{index}/name`, `Store.SetLibraryName`; `Server.libraryName` reads it, falling
+/admin/libraries/{id}/name`, `Store.SetLibraryName`; `Server.libraryName` reads it, falling
 back to the folder's own name — see §9). A runtime preference, not a `config.yaml` setting: a
 rename applies immediately, with no restart and no file edit.
 
@@ -357,7 +387,7 @@ on request (cached in memory for 5 minutes), nothing else is stored.
 
 **Guided-view panel cache** (migration 20): `page_panels(issue_id → issues ON DELETE CASCADE, page
 (0-based), rtl (0/1), file_size, mtime (unix s), version (`panels.Options.CacheVersion()` =
-panels.Version×1000 + a 0..999 hash of the effective `panel_detection` parameters), panels (JSON
+panels.Version×1000 + a 0..999 hash of the effective panel detection settings, §4), panels (JSON
 list of {x,y,w,h} in 0..1); PK (issue_id, page, rtl))`. A row not matching the archive's current
 size/mtime, the algorithm version or the configured options is recomputed on the next request, and
 the issue's stale rows are dropped.
@@ -369,7 +399,7 @@ Started by a UI button (`POST /scan`), runs in a goroutine; the UI polls status 
 library (a mutex plus an in-memory flag on each `library.Scanner`).
 
 With multiple libraries configured (§4), each gets its own `library.Scanner` instance, one per
-root path. `POST /scan?lib=` addresses one of them (a config-order index) or `all` (every library,
+root path. `POST /scan?lib=` addresses one of them (a library ID) or `all` (every library,
 one after another) — what the admin panel's per-library "Scan Library" and top "Scan All
 Libraries" buttons post to. Before deciding which of the store's issues are missing, a scanner
 filters the (store-wide) issue list down to files under its own root (`Scanner.underRoot`), so
@@ -377,7 +407,7 @@ scanning one library can't flag another library's files as missing or otherwise 
 
 Algorithm:
 
-1. `filepath.WalkDir` over the scanner's own library root (one of `Config.LibraryPaths()`),
+1. `filepath.WalkDir` over the scanner's own library root (one of the configured libraries, §4),
    filtering by extension: `.cbz`, `.cbr`, `.pdf`.
 2. **Assigning a series** (hybrid mode — folder, falling back to the file name):
    - a file in a subfolder → series = **the name of the nearest parent folder** (folder_path =
@@ -518,11 +548,11 @@ forms) — HTMX only improves the UX.
 
 **Library switcher.** With more than one library configured (§4), a dropdown in the top
 navigation bar (`web/templates/layout.html`, the `multiLibrary` gate) lets the user pick one
-library or "All libraries". `POST /library` (`lib=` a config-order index — the same scheme
-`?lib=` uses in the admin panel — or empty for "all") stores the choice in a `comicnest_library`
-cookie (1 year; a raw filesystem path isn't a valid cookie value on Windows, hence the index) and
-redirects back to `/`; `Server.selectedLibrary` reads it, falling back to "all" when the index no
-longer names a configured library. The selection
+library or "All libraries". `POST /library` (`lib=` a library ID — the same scheme `?lib=` uses
+in the admin panel — or empty for "all") stores the choice in a `comicnest_library` cookie (1 year;
+a raw filesystem path isn't a valid cookie value on Windows, hence the ID) and redirects back to
+`/`; `Server.selectedLibrary` reads it, falling back to "all" when the ID no longer names a
+configured library. The selection
 scopes the home library grid and `/search` results (`Store.ListSeries`); every other view (series/
 issue pages, the admin panel, OPDS) is unaffected. With 0 or 1 libraries configured, the switcher
 is hidden entirely.
@@ -532,6 +562,7 @@ is hidden entirely.
 | `GET /login` → `POST /login` (`name`, `password`, `next`) / `POST /logout` | login (only when the `users` table has at least one account; no accounts → redirect to `/`). The `withAuth` middleware: no session, GET → 303 to `/login?next=…`, other methods → 401; `/opds/*`, `/login`, `/logout`, `/static/*` are outside the gate. The username lives in the request context (`userFrom(r)`), shown in the layout as "👤 name" + "Log out" (`currentUser` bound per request on a template clone) |
 | `GET /admin` (panel) → `POST /admin/users` (add) / `POST /admin/users/{id}/password` / `POST /admin/users/{id}/admin` (grant/revoke) / `POST /admin/users/{id}/delete` | account management — admin only (`requireAdmin`; before the first account: the anonymous visitor). The first account is always admin. The last admin cannot have their privileges revoked or be deleted |
 | `POST /admin/missing/delete` | bulk-deletes every catalog record with `file_missing=1` (and its cached cover) — admin only; the button on `/admin` only shows up when at least one exists |
+| `POST /admin/libraries` / `POST /admin/libraries/{id}/delete` | add a library folder (`path`; validated: existing directory, no duplicate or nesting) / remove one (its issues flagged missing; refused during its scan) — admin only, Configuration tab, applied at once (§4) |
 | `GET /?sort=&filter=` | the series grid (cover, name, issue count, a green ✓ badge when every available issue is read); sort: name / recently added; filters: all / unread (no issue has real progress) / reading (there's real progress, not everything finished) / read (every available issue finished, ≥1 issue) / no ComicVine metadata (some issue sourced `filename` or `comicinfo`) / missing files (some issue `file_missing`). Aggregates computed in `ListSeries` (`LEFT JOIN reading_progress`, HAVING). Just opening and closing an issue (page 1 only) doesn't count as "real progress" — the threshold is page 2+, or an outright finish (a one-page issue) |
 | `GET /series/{id}` | the series page: metadata + issue list (cover, number, title, date, size, metadata-source badge, a reading-progress bar under the cover + "read: p. X of N (P%)" / "✓ read") |
 | `GET /series/{id}/edit` → `POST /series/{id}` | the series edit form (name, publisher, description) — admin only |
@@ -542,7 +573,7 @@ is hidden entirely.
 | `POST /issues/{id}/unlock` | remove the metadata lock — admin only |
 | `GET /issues/{id}/read?page=N` | the in-browser reader (a separate `reader.html` template with no layout + `static/reader.js`): one page per screen, zoom (fit height / fit width / 20–400% scale with scrolling, remembered in `localStorage`), paging (arrow keys, Space/PageUp/PageDown, Home/End, clicking the left/right 30% of the screen, swipe, wheel when the page fits entirely, a slider), fullscreen, auto-hiding bars, preloading of neighbouring pages, ◂◂/▸▸ links on the bottom bar to the series' previous/next readable issue (no end-of-issue popup — the user leaves on their own; an earlier "End of issue" overlay was removed on request). Start page: `?page=` → progress (if < page count) → 1. CBZ/CBR present on disk only (404 for PDF/missing); no `file_pages` yet → counted and saved |
 | `GET /issues/{id}/pages/{n}?track=0` | the same handler as OPDS; `track=0` (used by the reader, which preloads) does not record progress |
-| `GET /issues/{id}/pages/{n}/panels[?rtl=1]` | guided view: `{"page":n,"panels":[{"x","y","w","h"},…]}` (normalized 0..1, reading order; a single `{0,0,1,1}` panel = no layout found, page normally). Detected on demand by `internal/panels` (gutter-based, no ML: grayscale ≤1200 px long side; gutter shade = dominant shade of the page frame, white/black/coloured, ≥30% of the frame must agree so one-sided bleeds are fine; tolerance tightened for flat digital gutters; flood fill from the frame; content eroded to cut balloon/art bridges over gutters; recursive XY-cut along bands ≥85% gutter (sensitivity-dependent; inside pieces whose art is largely gutter-coloured only clean bands bounded by straight panel edges); unsplittable pieces → solid connected components (overlapping/L layouts), else dark border lines of touching panels (light pages), else inner gutters of another colour; boxes contained in others merged, specks dropped, slivers merged, reading order by an XY-cut over the boxes; 0–1 / >20 panels or <20% coverage → full page; tuned by `panel_detection`, §4) and cached in `page_panels`; same login gate as the page endpoint; 404 for bad pages, unknown issues, missing files and non-CBZ/CBR. In the reader: ▦ / `g` toggles guided view (localStorage, default off); the fitted page is zoomed onto one panel at a time (CSS transform 0.3 s, none for `prefers-reduced-motion`, neighbours dimmed); next/prev step through panels and across pages; "panel i/n" badge, `v` / double-tap middle shows the whole page; zoom controls leave guided view; progress stays per page |
+| `GET /issues/{id}/pages/{n}/panels[?rtl=1]` | guided view: `{"page":n,"panels":[{"x","y","w","h"},…]}` (normalized 0..1, reading order; a single `{0,0,1,1}` panel = no layout found, page normally). Detected on demand by `internal/panels` (gutter-based, no ML: grayscale ≤1200 px long side; gutter shade = dominant shade of the page frame, white/black/coloured, ≥30% of the frame must agree so one-sided bleeds are fine; tolerance tightened for flat digital gutters; flood fill from the frame; content eroded to cut balloon/art bridges over gutters; recursive XY-cut along bands ≥85% gutter (sensitivity-dependent; inside pieces whose art is largely gutter-coloured only clean bands bounded by straight panel edges); unsplittable pieces → solid connected components (overlapping/L layouts), else dark border lines of touching panels (light pages), else inner gutters of another colour; boxes contained in others merged, specks dropped, slivers merged, reading order by an XY-cut over the boxes; 0–1 / >20 panels or <20% coverage → full page; tuned by the panel detection settings, §4) and cached in `page_panels`; same login gate as the page endpoint; 404 for bad pages, unknown issues, missing files and non-CBZ/CBR. In the reader: ▦ / `g` toggles guided view (localStorage, default off); the fitted page is zoomed onto one panel at a time (CSS transform 0.3 s, none for `prefers-reduced-motion`, neighbours dimmed); next/prev step through panels and across pages; "panel i/n" badge, `v` / double-tap middle shows the whole page; zoom controls leave guided view; progress stays per page |
 | `POST /issues/{id}/progress` (`page=`, 1-based) | explicit progress recording from the reader (a fetch after each page change, debounced 400ms, `sendBeacon` on leaving the page); `MAX` against the existing value, as in OPDS; 400 out of range; 204 |
 | `POST /issues/{id}/read` / `POST /issues/{id}/unread` | mark an issue as read (progress = page count; an archive with uncounted pages gets counted now; an unknown page count is a flash error) / unread (clears progress). The `next` field (local paths only) returns to the list page; without it, redirect to the issue page with `?msg=` |
 | `POST /issues/{id}/scrape` | ComicVine for a single issue — admin only |
@@ -576,7 +607,8 @@ KOReader, Mihon via an extension). The whole catalog — feeds, covers and the f
 lives under the `/opds` prefix, so HTTP Basic auth (accounts from the `users` table, §4) covers
 everything a reader touches; the logged-in user lands in the request context, so `pse:lastRead`,
 "Currently reading" and streaming progress are theirs. With no accounts the catalog is open (an
-anonymous reader). When OPDS is disabled, the routes aren't registered (404 from the catch-all).
+anonymous reader). The routes are always registered; while OPDS is switched off in the admin
+panel (§4) they answer the catch-all 404, so the toggle applies without a restart.
 
 With multiple libraries configured (§4), OPDS still serves one combined catalog across all of
 them, regardless of the main menu's library selection — a deliberate scope decision, not a
@@ -640,7 +672,7 @@ request — it made a bigger mess than a plain list in Thorium.
 
 ## 9b. KOReader progress sync (`kosync_enabled: true`)
 
-A server for KOReader's kosync plugin (the koreader-sync-server API) under `/kosync`; set "Custom sync server" to `http://<host>:<port>/kosync`. The routes exist only when enabled (otherwise the catch-all 404); the toggle needs a restart. The `/kosync` paths are outside the web login gate and carry their own header auth.
+A server for KOReader's kosync plugin (the koreader-sync-server API) under `/kosync`; set "Custom sync server" to `http://<host>:<port>/kosync`. The routes are always registered and answer the catch-all 404 while sync is switched off; the toggle applies at once (§4). The `/kosync` paths are outside the web login gate and carry their own header auth.
 
 | Route | Result |
 |---|---|
@@ -656,7 +688,7 @@ A server for KOReader's kosync plugin (the koreader-sync-server API) under `/kos
 
 **Progress.** `kosync_progress(user, document, progress, percentage, device, device_id, timestamp)` stores the last push per user and document id, in or out of the library. For a library issue the page (the `progress` string, else derived from `percentage`, clamped to the page total) goes to `reading_progress` (highest page kept) and `page_reads`; page ≥ total means finished. GET returns the user's `reading_progress` (`device` "ComicNest", `device_id` "comicnest", `percentage` = page/total) when it is strictly newer than the last push, else the stored push.
 
-**Config.** `kosync_enabled` (default false), `COMICNEST_KOSYNC_ENABLED`, editable in Admin → Configuration. The startup output prints the sync URL(s).
+**Config.** `kosync_enabled` (default false), an admin-panel setting (Admin → Configuration, §4), `COMICNEST_KOSYNC_ENABLED`. The startup output prints the sync URL(s) when it is on.
 
 ## 10. Security and quality notes
 

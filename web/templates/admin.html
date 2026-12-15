@@ -109,25 +109,10 @@
 <nav class="admin-tabs" aria-label="Admin panel sections">
     <a href="/admin" class="admin-tab{{if eq .Tab "library"}} active{{end}}"{{if eq .Tab "library"}} aria-current="page"{{end}}>Library{{if .MissingCount}} <span class="tab-badge tab-badge-warn" title="{{.MissingCount}} missing file(s)">{{.MissingCount}}</span>{{end}}</a>
     <a href="/admin?tab=users" class="admin-tab{{if eq .Tab "users"}} active{{end}}"{{if eq .Tab "users"}} aria-current="page"{{end}}>Users <span class="tab-badge">{{len .Users}}</span></a>
-    <a href="/admin?tab=config" class="admin-tab{{if eq .Tab "config"}} active{{end}}"{{if eq .Tab "config"}} aria-current="page"{{end}}>Configuration{{if or .Config.ComicVineRestartPending .Config.OPDSRestartPending .Config.KosyncRestartPending}} <span class="tab-badge tab-badge-warn" title="Restart required">!</span>{{end}}</a>
+    <a href="/admin?tab=config" class="admin-tab{{if eq .Tab "config"}} active{{end}}"{{if eq .Tab "config"}} aria-current="page"{{end}}>Configuration</a>
 </nav>
 
 {{if .Error}}<p class="form-error">{{.Error}}</p>{{end}}
-
-{{if or .Config.ComicVineRestartPending .Config.OPDSRestartPending}}
-<div class="restart-banner">
-    <span class="restart-banner-icon">⚠</span>
-    Restart required — the
-    {{if and .Config.ComicVineRestartPending .Config.OPDSRestartPending}}ComicVine API key and OPDS catalog changes{{else if .Config.ComicVineRestartPending}}ComicVine API key change{{else}}OPDS catalog change{{end}}
-    you saved won't take effect until the app is restarted.
-</div>
-{{end}}
-{{if .Config.KosyncRestartPending}}
-<div class="restart-banner">
-    <span class="restart-banner-icon">⚠</span>
-    Restart required — the KOReader progress sync change you saved won't take effect until the app is restarted.
-</div>
-{{end}}
 
 {{if eq .Tab "library"}}
 {{if .Libraries}}
@@ -142,7 +127,7 @@
 {{range .Libraries}}
 <section class="admin-section">
     <h2>{{libraryName .Info.Path}} <span class="hint">({{.Info.Path}})</span></h2>
-    <form action="/admin/libraries/{{.Info.Index}}/name" method="post" class="edit-form admin-rename-form">
+    <form action="/admin/libraries/{{.Info.ID}}/name" method="post" class="edit-form admin-rename-form">
         <label>Library name
             <div class="input-group">
                 <input type="text" name="name" value="{{libraryName .Info.Path}}" placeholder="Library name" maxlength="200" autocomplete="off">
@@ -150,9 +135,9 @@
             </div>
         </label>
     </form>
-    <div class="scan-area admin-scan-area" id="scan-area-{{.Info.Index}}" hx-get="/scan/status?lib={{.Info.Index}}" hx-trigger="load" hx-swap="innerHTML">
+    <div class="scan-area admin-scan-area" id="scan-area-{{.Info.ID}}" hx-get="/scan/status?lib={{.Info.ID}}" hx-trigger="load" hx-swap="innerHTML">
         <noscript>
-            <form action="/scan?lib={{.Info.Index}}" method="post"><button type="submit">Scan Library</button></form>
+            <form action="/scan?lib={{.Info.ID}}" method="post"><button type="submit">Scan Library</button></form>
         </noscript>
     </div>
     {{template "stat-grid" .Stats}}
@@ -275,19 +260,55 @@
 
 {{if eq .Tab "config"}}
 <section class="admin-section">
+    <h2>Libraries</h2>
+    {{with libraries}}
+    <div class="admin-users-wrap">
+    <table class="admin-users admin-libraries">
+        <thead><tr><th>Name</th><th>Folder</th><th></th></tr></thead>
+        <tbody>
+        {{range .}}
+        <tr>
+            <td>{{libraryName .Path}}</td>
+            <td><code>{{.Path}}</code></td>
+            <td>
+                <form action="/admin/libraries/{{.ID}}/delete" method="post" class="inline-form"
+                      onsubmit="return confirm('Remove the library {{libraryName .Path}}? Its issues will be marked missing (the files on disk are not touched); add the folder again to bring them back with a scan.');">
+                    <button type="submit" class="btn btn-mini btn-danger">Remove</button>
+                </form>
+            </td>
+        </tr>
+        {{end}}
+        </tbody>
+    </table>
+    </div>
+    {{else}}
+    <p class="hint">No library yet — add the folder that holds your comics.</p>
+    {{end}}
+    <form action="/admin/libraries" method="post" class="edit-form">
+        <label>Add a library folder
+            <div class="input-group">
+                <input type="text" name="path" placeholder="e.g. D:/Comics or /comics" required autocomplete="off">
+                <button type="submit" class="btn">Add</button>
+            </div>
+        </label>
+        <p class="hint">A folder on the server (in Docker: the path inside the container, e.g. <code>/comics</code>), scanned recursively for CBZ / CBR / PDF. With more than one library, each gets its own scan button, statistics and name on the Library tab, and the top bar a library switcher; OPDS always serves them all as one catalog. Changes apply right away — scan a new library from the Library tab.</p>
+    </form>
+</section>
+
+<section class="admin-section">
     <h2>Configuration</h2>
     <form action="/admin/config" method="post" class="edit-form">
         <label>ComicVine API key
             <div class="input-group">
                 <input type="text" name="comicvine_api_key" value="{{.Config.ComicVineAPIKey}}"
-                       placeholder="get one at comicvine.gamespot.com/api" autocomplete="off">
+                       placeholder="{{if .Config.ComicVineEnvPinned}}set by the environment{{else}}get one at comicvine.gamespot.com/api{{end}}" autocomplete="off"{{if .Config.ComicVineEnvPinned}} disabled{{end}}>
                 <button type="submit" formaction="/admin/config/test-comicvine" formnovalidate class="btn"
                         hx-post="/admin/config/test-comicvine" hx-include="closest form"
                         hx-target="#cv-test-result" hx-swap="innerHTML">Test Connection</button>
             </div>
         </label>
         {{if .Config.ComicVineEnvPinned}}
-        <p class="hint">Overridden by the COMICNEST_COMICVINE_API_KEY environment variable — edit it there instead.</p>
+        <p class="hint">Set by the COMICNEST_COMICVINE_API_KEY environment variable — change or unset it there to edit this here.</p>
         {{end}}
         <div id="cv-test-result">
         {{if .CVTest}}
@@ -296,29 +317,58 @@
         </div>
 
         <label class="check-label">
-            <input type="checkbox" name="opds_enabled" value="1" {{if .Config.OPDSEnabled}}checked{{end}}>
+            <input type="checkbox" name="opds_enabled" value="1" {{if .Config.OPDSEnabled}}checked{{end}}{{if .Config.OPDSEnvPinned}} disabled{{end}}>
             Enable OPDS catalog
         </label>
         {{if .Config.OPDSEnvPinned}}
-        <p class="hint">Overridden by the COMICNEST_OPDS_ENABLED environment variable — edit it there instead.</p>
+        <p class="hint">Set by the COMICNEST_OPDS_ENABLED environment variable — change or unset it there to edit this here.</p>
         {{end}}
 
         <label class="check-label">
-            <input type="checkbox" name="kosync_enabled" value="1" {{if .Config.KosyncEnabled}}checked{{end}}>
+            <input type="checkbox" name="kosync_enabled" value="1" {{if .Config.KosyncEnabled}}checked{{end}}{{if .Config.KosyncEnvPinned}} disabled{{end}}>
             Enable KOReader progress sync
         </label>
         {{if .Config.KosyncEnvPinned}}
-        <p class="hint">Overridden by the COMICNEST_KOSYNC_ENABLED environment variable — edit it there instead.</p>
+        <p class="hint">Set by the COMICNEST_KOSYNC_ENABLED environment variable — change or unset it there to edit this here.</p>
         {{end}}
         <p class="hint">KOReader: Tools → Progress sync → Custom sync server → <code>http://&lt;this host&gt;:&lt;port&gt;/kosync</code>, then log in with your ComicNest username and password. Accounts must log in to the web UI once after sync is enabled (or have their password reset here). Password verifiers for KOReader are stored as an unsalted MD5, which is weaker than the normal login hash.</p>
 
         <label>Series per page
-            <input type="number" name="page_size" min="0" value="{{.Config.PageSize}}">
+            <input type="number" name="page_size" min="0" value="{{.Config.PageSize}}"{{if .Config.PageSizeEnvPinned}} disabled{{end}}>
         </label>
         {{if .Config.PageSizeEnvPinned}}
-        <p class="hint">Overridden by the COMICNEST_PAGE_SIZE environment variable — edit it there instead.</p>
+        <p class="hint">Set by the COMICNEST_PAGE_SIZE environment variable — change or unset it there to edit this here.</p>
         {{end}}
-        <p class="hint">The ComicVine key, OPDS and KOReader sync toggles need an app restart to take effect; the page size applies right away. Other settings (port, listen address, library path) still live only in config.yaml.</p>
+
+        <h3>Guided View panel detection</h3>
+        <label>Sensitivity
+            <select name="panel_sensitivity"{{if .Config.PanelSensitivityEnvPinned}} disabled{{end}}>
+                {{range .Config.PanelSensitivities}}<option value="{{.}}"{{if eq . $.Config.PanelSensitivity}} selected{{end}}>{{.}}</option>{{end}}
+            </select>
+        </label>
+        {{if .Config.PanelSensitivityEnvPinned}}
+        <p class="hint">Set by the COMICNEST_PANEL_SENSITIVITY environment variable — change or unset it there to edit this here.</p>
+        {{end}}
+        <p class="hint">high splits more aggressively (more panels found on crowded or borderless pages, more false splits on busy art); low only cuts along clean gutters. Pages already analysed are re-detected as they are opened.</p>
+        <details class="admin-advanced"{{if or .Config.PanelGutterTolerance .Config.PanelMinArea}} open{{end}}>
+            <summary>Advanced</summary>
+            <label>Gutter tolerance (0–128 gray levels, 0 = automatic)
+                <input type="number" name="panel_gutter_tolerance" min="0" max="128" step="1" value="{{.Config.PanelGutterTolerance}}"{{if .Config.PanelGutterTolerancePinned}} disabled{{end}}>
+            </label>
+            {{if .Config.PanelGutterTolerancePinned}}
+            <p class="hint">Set by the COMICNEST_PANEL_GUTTER_TOLERANCE environment variable — change or unset it there to edit this here.</p>
+            {{end}}
+            <p class="hint">How far a pixel may be from the gutter colour and still count as gutter.</p>
+            <label>Minimum panel area (fraction of the page, 0–0.5, 0 = sensitivity default)
+                <input type="number" name="panel_min_area" min="0" max="0.5" step="any" value="{{.Config.PanelMinArea}}"{{if .Config.PanelMinAreaPinned}} disabled{{end}}>
+            </label>
+            {{if .Config.PanelMinAreaPinned}}
+            <p class="hint">Set by the COMICNEST_PANEL_MIN_AREA environment variable — change or unset it there to edit this here.</p>
+            {{end}}
+            <p class="hint">Smaller boxes are not treated as panels (e.g. 0.01 = 1% of the page).</p>
+        </details>
+
+        <p class="hint">Changes apply right away, no restart needed. Port, listen address and data folder still live in config.yaml.</p>
 
         <div class="form-actions">
             <button type="submit" class="btn-primary">Save</button>

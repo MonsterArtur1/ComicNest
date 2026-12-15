@@ -34,6 +34,10 @@ const userAgent = "ComicNest/1.0"
 
 // Client is a minimal ComicVine API client with built-in rate limiting.
 type Client struct {
+	// keyMu guards apiKey, which the admin panel can change at runtime
+	// (SetAPIKey) without rebuilding the client, so the rate limit below
+	// stays shared by every caller.
+	keyMu      sync.RWMutex
 	apiKey     string
 	baseURL    string
 	httpClient *http.Client
@@ -57,7 +61,21 @@ func New(apiKey string) *Client {
 
 // Enabled reports whether an API key is configured.
 func (c *Client) Enabled() bool {
-	return c.apiKey != ""
+	return c.key() != ""
+}
+
+func (c *Client) key() string {
+	c.keyMu.RLock()
+	defer c.keyMu.RUnlock()
+	return c.apiKey
+}
+
+// SetAPIKey replaces the API key; requests already in flight keep the old
+// one. An empty key disables the client.
+func (c *Client) SetAPIKey(apiKey string) {
+	c.keyMu.Lock()
+	defer c.keyMu.Unlock()
+	c.apiKey = apiKey
 }
 
 // throttle blocks, if necessary, until at least minInterval has elapsed
@@ -229,14 +247,15 @@ func creditsFromPersons(people []personCredit) (writers, artists string) {
 // doRequest performs a rate-limited GET against the ComicVine API and
 // returns the raw "results" payload once the envelope has been validated.
 func (c *Client) doRequest(path string, params url.Values) (json.RawMessage, error) {
-	if !c.Enabled() {
+	apiKey := c.key()
+	if apiKey == "" {
 		return nil, ErrNoKey
 	}
 
 	if params == nil {
 		params = url.Values{}
 	}
-	params.Set("api_key", c.apiKey)
+	params.Set("api_key", apiKey)
 	params.Set("format", "json")
 
 	reqURL := strings.TrimRight(c.baseURL, "/") + path + "?" + params.Encode()

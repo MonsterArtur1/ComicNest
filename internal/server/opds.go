@@ -26,7 +26,7 @@ const opdsPageSize = 50
 // so the optional Basic auth covers all of it, while the web UI stays as is.
 func (s *Server) opdsRoutes() {
 	handle := func(pattern string, h http.HandlerFunc) {
-		s.mux.Handle(pattern, s.opdsAuth(h))
+		s.mux.Handle(pattern, s.whenEnabled(s.opdsOn, s.opdsAuth(h).ServeHTTP))
 	}
 	handle("GET /opds", s.handleOPDSRoot)
 	handle("GET /opds/{$}", s.handleOPDSRoot)

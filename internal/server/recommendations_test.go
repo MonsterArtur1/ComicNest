@@ -150,8 +150,8 @@ func TestRecommendationsRespectLibrarySelector(t *testing.T) {
 	all := page(t, h, c["ania"], "/recommendations")
 	mustContain(t, "all libraries", all, fmt.Sprintf(`href="/series/%d"`, other))
 
-	// Library 0 selected (cookie): the foreign series is out.
-	lib := &http.Cookie{Name: libraryCookie, Value: "0"}
+	// The configured library selected (cookie): the foreign series is out.
+	lib := &http.Cookie{Name: libraryCookie, Value: fmt.Sprint(srv.libraries[0].ID)}
 	scoped := page(t, h, c["ania"], "/recommendations", lib)
 	if strings.Contains(scoped, fmt.Sprintf(`href="/series/%d"`, other)) {
 		t.Errorf("series of another library recommended under the library selector:\n%s", scoped)

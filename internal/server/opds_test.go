@@ -15,10 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"comicnest/internal/comicvine"
 	"comicnest/internal/config"
 	"comicnest/internal/covers"
-	"comicnest/internal/library"
 	"comicnest/internal/store"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -82,12 +80,16 @@ func newTestServer(t *testing.T, opdsEnabled bool) (*Server, string) {
 		t.Fatal(err)
 	}
 	cache := covers.New(coversDir)
-	cfg := config.Config{Port: 8080, Listen: "localhost", Library: dir, DataDir: dir, OPDSEnabled: opdsEnabled}
-	configPath := filepath.Join(dir, "config.yaml")
-	scanners := map[string]*library.Scanner{dir: library.NewScanner(st, cache, dir)}
-	srv, err := New(cfg, configPath, st, cache, scanners, comicvine.New(""))
+	cfg := config.Config{Port: 8080, Listen: "localhost", DataDir: dir}
+	if _, err := st.AddLibrary(dir); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(cfg, st, cache)
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
+	}
+	if opdsEnabled {
+		setSettings(srv, func(s *config.Settings) { s.OPDSEnabled = true })
 	}
 	return srv, cbz
 }

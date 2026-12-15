@@ -32,7 +32,7 @@ file, no cloud account. Your library is **read-only**, the **app didin't modify*
   zooms and pans from one to the next, then on to the next page. Panel detection runs on the
   server (pure Go, cached per page); pages without a clear panel layout read normally. Toggle it
   with ▦ in the reader toolbar or the `g` key. If it misses panels or splits too eagerly on your
-  comics, tune `panel_detection.sensitivity` in `config.yaml`.
+  comics, tune the panel detection sensitivity in Admin → Configuration.
 - **Serves an OPDS catalog** for comic reader apps on phones and tablets (Panels, Chunky,
   Moon+ Reader, Librera, KOReader, Thorium…). Readers can browse, search, download, or stream
   pages straight from the server without downloading the file.
@@ -90,6 +90,11 @@ file, no cloud account. Your library is **read-only**, the **app didin't modify*
   </tr>
 </table>
 
+<p align="center">
+  <img src="imgs/guided-view.webp" alt="Guided view: the reader zooms and pans from one panel to the next" width="427">
+</p>
+<p align="center"><em>Guided view: the reader moves panel by panel, then on to the next page.</em></p>
+
 ## Getting started
 
 ### 1. Download
@@ -109,76 +114,77 @@ stable ones. Prefer Docker? Skip to [Running with Docker](#running-with-docker).
 ### 2. First run
 
 Put the file in a folder of its own and start it (double-click on Windows, or run it from a
-terminal). The first start creates `config.yaml` next to it and stops with a hint. Open that
-file, set `library` to your comics folder, and start the program again.
+terminal). The first start creates `config.yaml` next to it with working defaults.
 
-Now open **http://localhost:8080/** in your browser, open the **⚙ Admin** panel and click
-**Scan Library** there. The first scan of a large collection takes a while, because covers are
+Now open **http://localhost:8080/** in your browser and open the **⚙ Admin** panel. Under
+**Configuration → Libraries** add the folder with your comics, then click **Scan Library** on the
+**Library** tab. The first scan of a large collection takes a while, because covers are
 extracted and pages counted; a progress bar shows where it is. Later scans are much faster.
 
 To start with a different config file location, run `comicnest -config /path/to/config.yaml`.
 
 ### 3. Configuration
 
-All options live in `config.yaml`. A fully commented example is in the repository as
-[`config_example.yaml`](config_example.yaml); you can copy it and edit. The keys:
+ComicNest is configured in two places.
+
+**`config.yaml`** holds what the server needs before it starts. A fully commented example is in
+the repository as [`config_example.yaml`](config_example.yaml). Changes to this file need a
+restart.
 
 ```yaml
 port: 8080                    # HTTP port of the server
-listen: localhost             # "localhost" = this computer only; "0.0.0.0" = the whole local network (needed for OPDS reader apps)
-library: "D:/Comics"          # root folder of your comics (scanned recursively: cbz / cbr / pdf)
-# libraries:                   # optional: several independent libraries instead of one — see below
-#   - "D:/Comics/Marvel"
-#   - "D:/Comics/DC"
+listen: localhost             # "localhost" = this computer only; "0.0.0.0" = the whole local network (needed for OPDS reader apps and KOReader sync)
 data_dir: ./data              # runtime data: SQLite database and cover cache
-comicvine_api_key: ""         # key from https://comicvine.gamespot.com/api/ — leave empty to disable ComicVine features
-opds_enabled: false           # OPDS catalog at http://<host>:8080/opds for reader apps
-page_size: 60                 # series tiles per page in the library grid; 0 = everything on one page
-panel_detection:
-  sensitivity: normal         # Guided View panel detection: low | normal | high (high finds more panels, with more false splits)
 ```
 
-User accounts are **not** in this file — you create them from the browser, in the admin panel
-at `/admin`. A few things worth knowing:
+**The admin panel** (`/admin`) holds everything else. It is stored in the database, and every
+change applies at once, without a restart:
 
-- **Multiple libraries.** Set `libraries` to a list of folders instead of a single `library` to
-  keep separate collections apart (e.g. Marvel/DC, or your comics vs. someone else's) — it takes
-  precedence over `library` when set, so leave `library` in place. Each library gets its own scan
-  button, statistics and scan history in the admin panel, plus a dropdown in the top bar to browse
-  one library or all of them. OPDS is unaffected either way: it always serves one combined catalog.
+- **Libraries** (Configuration tab). The folders with your comics, scanned recursively for
+  cbz / cbr / pdf. Add a folder by its path on the server, or remove one. With several libraries
+  you keep separate collections apart (e.g. Marvel/DC, or your comics vs. someone else's): each
+  gets its own scan button, statistics, scan history and display name ("Rename") on the Library
+  tab, and the top bar gets a dropdown to browse one library or all of them. OPDS always serves
+  one combined catalog. Removing a library marks its issues missing without touching the files;
+  clean them up in Missing files, or add the folder again and rescan. A folder inside another
+  library is refused.
+- **ComicVine API key** (Configuration tab), with a "Test Connection" button so a bad key is
+  caught before it's saved. Without a key everything works, but matching and metadata download
+  are disabled and the interface says so. Get a free key at comicvine.gamespot.com/api.
+- **OPDS catalog** and **KOReader progress sync** switches (Configuration tab) — see
+  [Reader apps](#reader-apps-opds).
+- **Series per page** in the library grid (Configuration tab); 0 = everything on one page.
+- **Guided View panel detection** (Configuration tab). Sensitivity is `normal` by default;
+  `high` splits more aggressively (more panels found on crowded or borderless pages, more false
+  splits on busy art), `low` only trusts clean gutters. Under "Advanced" there are two overrides:
+  gutter tolerance (how far a pixel may be from the gutter colour, 0..128, 0 = automatic) and
+  minimum panel area (fraction of the page, 0 = the sensitivity's default). Pages already
+  analysed are re-detected as they are opened. Developers can inspect the detector on their own
+  comics with `go run ./cmd/panelsdebug -out <dir> <archives or folders>` (overlay PNGs; `-eval`
+  scores it against a hand-made ground-truth file).
+- **User accounts** (Users tab). Until you create the first account, ComicNest runs wide open
+  and treats you as an anonymous admin, so you can visit `/admin` and create one — it becomes
+  an admin automatically. From then on the web UI asks for a login, and OPDS reader apps ask for
+  the same name and password. Each account has its own reading progress: progress bars, "read"
+  marks, filters and the "currently reading" list are personal. Only admin accounts can scan the
+  library, edit series/issue metadata, or search/match ComicVine; other accounts can browse, read
+  and track their own progress. The panel also shows each account's last login time and lets you
+  promote, demote, reset the password of, or delete an account (the last remaining admin is
+  protected from demotion/deletion).
+
+A few more things worth knowing:
 
 - **Opening the server to your network.** By default ComicNest listens on `localhost` only.
   Set `listen: 0.0.0.0` to reach it from phones, tablets and other computers. If you do that,
   create an admin account first, otherwise anyone on the network can edit your library.
-- **Editing the ComicVine key, OPDS toggle and page size from the browser.** The admin panel's
-  Configuration section edits these three `config.yaml` keys directly (with a "Test Connection"
-  button for the ComicVine key, so a bad key is caught before it's saved). The page size applies
-  right away; the ComicVine key and OPDS toggle need an app restart, since the ComicVine client
-  and OPDS routes are only built at startup. `port`, `listen`, `library` and `data_dir` still
-  need editing the file (and a restart) — a `COMICNEST_*` environment variable, when set, always
-  wins over an edit made here.
-- **User accounts and the admin panel.** Until you create the first account, ComicNest runs
-  wide open and treats you as an anonymous admin, so you can visit `/admin` and create one —
-  it becomes an admin automatically. From then on the web UI asks for a login, and OPDS reader
-  apps ask for the same name and password. Each account has its own reading progress: progress
-  bars, "read" marks, filters and the "currently reading" list are personal. Only admin accounts
-  can scan the library, edit series/issue metadata, or search/match ComicVine; other accounts
-  can browse, read and track their own progress. The admin panel also shows each account's last
-  login time and lets you promote, demote, reset the password of, or delete an account (the
-  last remaining admin is protected from demotion/deletion).
-- **ComicVine.** Without a key everything works, but matching and metadata download are
-  disabled and the interface says so. Get a free key at comicvine.gamespot.com/api.
-- **Guided View panel detection.** `panel_detection.sensitivity` is `normal` by default; `high`
-  splits more aggressively (more panels found on crowded or borderless pages, more false splits
-  on busy art), `low` only trusts clean gutters. Two advanced overrides, `gutter_tolerance` and
-  `min_panel_area`, are described in `config_example.yaml`. Changes need a restart; cached panel
-  layouts are recomputed automatically. Developers can inspect the detector on their own
-  comics with `go run ./cmd/panelsdebug -out <dir> <archives or folders>` (overlay PNGs; `-eval`
-  scores it against a hand-made ground-truth file).
-- **Environment variables.** Every key can be overridden with `COMICNEST_<KEY>` (for example
-  `COMICNEST_LISTEN=0.0.0.0` or `COMICNEST_COMICVINE_API_KEY=…`). `COMICNEST_CONFIG` sets the
-  config file path. Values from the environment win over the file. This is what the Docker
-  image uses, but it works anywhere.
+- **Environment variables.** Every `config.yaml` key can be overridden with `COMICNEST_<KEY>`
+  (for example `COMICNEST_LISTEN=0.0.0.0`), and `COMICNEST_CONFIG` sets the config file path.
+  The admin panel's settings can be forced the same way — `COMICNEST_COMICVINE_API_KEY`,
+  `COMICNEST_OPDS_ENABLED`, `COMICNEST_KOSYNC_ENABLED`, `COMICNEST_PAGE_SIZE`,
+  `COMICNEST_PANEL_SENSITIVITY`, `COMICNEST_PANEL_GUTTER_TOLERANCE`, `COMICNEST_PANEL_MIN_AREA` —
+  and such a field is then locked in the panel; its value is never saved anywhere.
+  `COMICNEST_LIBRARY` names the first library of a fresh install (the Docker image sets
+  `/comics`); after that, libraries are managed only in the panel.
 
 ### 4. Organising your comics
 
@@ -242,7 +248,7 @@ services:
       # PUID: "1026"          # run as this user — see below
       # PGID: "100"
       TZ: Europe/Warsaw
-      # Optional overrides; anything set here beats config.yaml:
+      # Optional overrides; anything set here beats config.yaml and the admin panel:
       # COMICNEST_COMICVINE_API_KEY: ""
       # COMICNEST_OPDS_ENABLED: "true"
     healthcheck:
@@ -262,18 +268,20 @@ SSH) and GID `100` (the `users` group). On Unraid use `99` / `100`. If you leave
 the container keeps running as root.
 
 **First start.** The container creates `config/config.yaml` with the right paths already
-filled in (`listen: 0.0.0.0`, `library: /comics`, `data_dir: /data`). Add your ComicVine key
-to that file if you want ComicVine features, run `docker compose restart`, then open
+filled in (`listen: 0.0.0.0`, `data_dir: /data`), and `/comics` becomes the first library. Open
 `http://<your-host>:8080/` — you'll be an anonymous admin until you create your first account —
-open `/admin` and click **Scan Library** there.
+then `/admin`: click **Scan Library**, and add your ComicVine key under **Configuration** if you
+want ComicVine features. To serve more collections, mount them as more
+volumes (e.g. `/comics2`) and add them under Configuration → Libraries.
 
 **Updating.** `docker compose pull` followed by `docker compose up -d`. Database migrations
 run automatically on start.
 
 ## Reader apps (OPDS)
 
-Set `opds_enabled: true` and `listen: 0.0.0.0` (already the case in Docker), restart, and add
-a catalog in your reader app with the address:
+Tick **Enable OPDS catalog** in Admin → Configuration, make sure
+`config.yaml` has `listen: 0.0.0.0` (already the case in Docker), and add a catalog in your
+reader app with the address:
 
 ```
 http://<address-of-your-server>:8080/opds
@@ -295,8 +303,8 @@ ComicNest can act as a KOReader sync server, so your position in a comic follows
 KOReader devices and the web reader / OPDS apps (pages you read in KOReader also count in
 "Your stats").
 
-1. Set `kosync_enabled: true` in `config.yaml` (or `COMICNEST_KOSYNC_ENABLED=true`, or tick
-   "Enable KOReader progress sync" in Admin → Configuration) and restart.
+1. Tick "Enable KOReader progress sync" in Admin → Configuration (or set
+   `COMICNEST_KOSYNC_ENABLED=true`).
 2. Log in to the ComicNest web UI once with your account (existing accounts must do this after
    enabling sync).
 3. In KOReader: Tools → Progress sync → Custom sync server → enter

@@ -80,7 +80,7 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 
 	data := homeData{Sort: string(sort), Filter: string(filter), Stats: stats, Total: len(series), Page: 1, Pages: 1,
 		GapCounts: gapCounts, Releases: s.homeReleases(r)}
-	if size := s.config().PageSize; size > 0 {
+	if size := s.settings().PageSize; size > 0 {
 		data.Pages = max(1, (len(series)+size-1)/size)
 		data.Page = min(pageParam(r), data.Pages)
 		from, to, _ := pageWindow(data.Page, size, len(series))

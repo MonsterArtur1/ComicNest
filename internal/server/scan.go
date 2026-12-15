@@ -11,16 +11,14 @@ import (
 
 // legacyScanner returns the single scanner addressed by a request that gives
 // no ?lib= value — the only configured library, or (nothing configured yet)
-// the placeholder scanner main.go creates so the "set the library path"
-// error still surfaces in the UI, exactly as before multi-library support.
+// the placeholder scanner (setLibraries) so the "no library" error still
+// surfaces in the UI.
 func (s *Server) legacyScanner() (*library.Scanner, bool) {
-	switch len(s.libraries) {
+	switch libs := s.libraryList(); len(libs) {
 	case 0:
-		sc, ok := s.scanners[""]
-		return sc, ok
+		return s.scannerFor("")
 	case 1:
-		sc, ok := s.scanners[s.libraries[0].Path]
-		return sc, ok
+		return s.scannerFor(libs[0].Path)
 	default:
 		return nil, false
 	}
@@ -28,7 +26,7 @@ func (s *Server) legacyScanner() (*library.Scanner, bool) {
 
 // resolveScanTargets maps a request's ?lib= value to the scanner(s) it
 // addresses: "" (absent) means legacyScanner, "all" means every configured
-// library, and anything else is a config-order index (see libraryByIndex).
+// library, and anything else is a library ID (see libraryByID).
 func (s *Server) resolveScanTargets(lib string) (targets []*library.Scanner, ok bool) {
 	if lib == "" {
 		sc, ok := s.legacyScanner()
@@ -38,19 +36,20 @@ func (s *Server) resolveScanTargets(lib string) (targets []*library.Scanner, ok 
 		return []*library.Scanner{sc}, true
 	}
 	if lib == "all" {
-		out := make([]*library.Scanner, 0, len(s.libraries))
-		for _, l := range s.libraries {
-			if sc, exists := s.scanners[l.Path]; exists {
+		libs := s.libraryList()
+		out := make([]*library.Scanner, 0, len(libs))
+		for _, l := range libs {
+			if sc, exists := s.scannerFor(l.Path); exists {
 				out = append(out, sc)
 			}
 		}
 		return out, len(out) > 0
 	}
-	info, _, idxOK := s.libraryByIndex(lib)
-	if !idxOK {
+	info, ok := s.libraryByID(lib)
+	if !ok {
 		return nil, false
 	}
-	sc, exists := s.scanners[info.Path]
+	sc, exists := s.scannerFor(info.Path)
 	return []*library.Scanner{sc}, exists
 }
 
@@ -66,9 +65,9 @@ func (s *Server) handleScanStart(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, fmt.Errorf("scan: unknown library %q", lib))
 		return
 	}
-	// A library removed from config.yaml has no Scanner anymore and so is
-	// never in targets — catch it here too, not just at startup, since a
-	// scan is the natural moment a user expects stale libraries to be swept.
+	// A library no longer configured has no Scanner anymore and so is never
+	// in targets — catch it here too, not just at startup, since a scan is
+	// the natural moment a user expects stale libraries to be swept.
 	if paths := s.libraryPaths(); len(paths) > 0 {
 		if _, err := s.store.MarkOrphanedLibrariesMissing(paths); err != nil {
 			log.Printf("scan: marking orphaned library issues missing: %v", err)

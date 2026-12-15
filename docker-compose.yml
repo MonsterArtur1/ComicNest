@@ -1,7 +1,9 @@
 # ComicNest in Docker. Copy this file, adjust the comics path, then:
 #   docker compose up -d
-# First start creates ./config/config.yaml — add users / ComicVine key there,
-# then `docker compose restart`. Open http://<host>:8080/, go to the admin panel and click "Scan Library".
+# First start creates ./config/config.yaml with the right paths and makes
+# /comics the first library. Open http://<host>:8080/, go to the admin panel:
+# click "Scan Library", create an account, and set the ComicVine key / OPDS /
+# KOReader sync (and more libraries, mounted as more volumes) under Configuration.
 services:
   comicnest:
     image: jaggred/comicnest:latest
@@ -19,7 +21,8 @@ services:
       PUID: "1026"
       PGID: "100"
       TZ: Europe/Warsaw
-      # Optional overrides; anything set here beats config.yaml.
+      # Optional overrides; anything set here beats config.yaml and the admin
+      # panel (the field is then locked there).
       # COMICNEST_COMICVINE_API_KEY: ""
       # COMICNEST_OPDS_ENABLED: "true"
       # COMICNEST_PAGE_SIZE: "60"
