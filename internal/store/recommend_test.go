@@ -67,6 +67,39 @@ func TestScoreSeriesWeighsWritersOverArtists(t *testing.T) {
 	}
 }
 
+// A series whose only weight is a favorite without progress (e.g. marked
+// unread) is unstarted, but must not be recommended because of itself.
+func TestBuildRecommendationsNeverSelf(t *testing.T) {
+	zuttion := []Tag{{Key: "quentin zuttion", Name: "Quentin Zuttion"}}
+	idx := recIndex(
+		&SeriesInfo{ID: 1, Name: "A Good Boy", Present: 1, Writers: zuttion},
+		&SeriesInfo{ID: 2, Name: "Touchée", Present: 1, Writers: zuttion},
+	)
+	p := NewProfile()
+	p.AddIssue("A Good Boy", []string{"Quentin Zuttion"}, nil, nil, "", 2) // favorite only
+	got := buildRecommendations(recInput{idx: idx, progress: map[int64]seriesProgress{}, profile: p, now: recNow})
+	var w []Recommendation
+	for _, b := range got.Buckets {
+		if b.Key == RecBucketWriters {
+			w = b.Items
+		}
+	}
+	if len(w) != 1 || w[0].Name != "Touchée" || w[0].Reason != "Because you read A Good Boy — same writer: Quentin Zuttion" {
+		t.Fatalf("writers bucket = %+v, want only Touchée because of A Good Boy", w)
+	}
+
+	// With weight from elsewhere too, the series may come up, but the reason
+	// names the other series and only that weight counts.
+	p.AddIssue("Touchée", []string{"Quentin Zuttion"}, nil, nil, "", 1)
+	sc := p.ScoreSeries(idx.Series[1])
+	if sc.Writer != recPtsWriter*sat(1) {
+		t.Errorf("self weight counted: writer points %v, want %v", sc.Writer, recPtsWriter*sat(1))
+	}
+	if from := sc.Writers[0].Aff.topSeriesExcept("A Good Boy"); from != "Touchée" {
+		t.Errorf("reason series = %q, want Touchée", from)
+	}
+}
+
 func TestDiversify(t *testing.T) {
 	var items []Recommendation
 	for i, k := range []string{"a", "a", "a", "a", "b", "c"} {

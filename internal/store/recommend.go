@@ -244,9 +244,16 @@ type Affinity struct {
 }
 
 // TopSeries is the series the affinity mostly came from ("" if unknown).
-func (a *Affinity) TopSeries() string {
+func (a *Affinity) TopSeries() string { return a.topSeriesExcept("") }
+
+// topSeriesExcept is TopSeries ignoring the named series, so a candidate is
+// never explained by itself.
+func (a *Affinity) topSeriesExcept(exclude string) string {
 	best, bestW := "", 0.0
 	for name, w := range a.bySeries {
+		if exclude != "" && name == exclude {
+			continue
+		}
 		if w > bestW || (w == bestW && name < best) {
 			best, bestW = name, w
 		}
@@ -342,12 +349,22 @@ type Match struct {
 	Points float64
 }
 
-func matches(aff map[string]*Affinity, tags []Tag, pts float64) []Match {
+// matches scores the tags against the affinities, leaving out the weight that
+// came from the candidate series itself (by name): an unstarted series can
+// still carry weight (a favorited issue without progress, e.g. after "mark as
+// unread"), and it must not recommend itself.
+func matches(aff map[string]*Affinity, tags []Tag, pts float64, self string) []Match {
 	var out []Match
 	for _, t := range tags {
-		if a := aff[t.Key]; a != nil {
-			out = append(out, Match{Tag: t, Aff: a, Points: pts * sat(a.Weight)})
+		a := aff[t.Key]
+		if a == nil {
+			continue
 		}
+		w := a.Weight - a.bySeries[self]
+		if w <= 1e-9 {
+			continue
+		}
+		out = append(out, Match{Tag: t, Aff: a, Points: pts * sat(w)})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Points != out[j].Points {
@@ -378,9 +395,9 @@ type SeriesScore struct {
 // ScoreSeries scores an unstarted series against the profile.
 func (p *Profile) ScoreSeries(si *SeriesInfo) SeriesScore {
 	var sc SeriesScore
-	sc.Writers = matches(p.Writers, si.Writers, recPtsWriter)
-	sc.Artists = matches(p.Artists, si.Artists, recPtsArtist)
-	sc.Characters = matches(p.Characters, si.Characters, recPtsCharacter)
+	sc.Writers = matches(p.Writers, si.Writers, recPtsWriter, si.Name)
+	sc.Artists = matches(p.Artists, si.Artists, recPtsArtist, si.Name)
+	sc.Characters = matches(p.Characters, si.Characters, recPtsCharacter, si.Name)
 	sc.Writer, sc.Artist, sc.Character = combine(sc.Writers), combine(sc.Artists), combine(sc.Characters)
 	if k := NormalizeName(si.Publisher); k != "" {
 		sc.Publisher = recPtsPublisher * sat(p.Publishers[k])
@@ -547,7 +564,7 @@ func buildRecommendations(in recInput) *Recommendations {
 			}
 			top := m[0]
 			rec.key = role + ":" + top.Tag.Key
-			if from := top.Aff.TopSeries(); from != "" {
+			if from := top.Aff.topSeriesExcept(si.Name); from != "" {
 				rec.Reason = fmt.Sprintf("Because you read %s — same %s: %s", from, role, top.Tag.Name)
 			} else {
 				rec.Reason = fmt.Sprintf("Same %s as issues you read: %s", role, top.Tag.Name)
