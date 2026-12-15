@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"comicnest/internal/comicvine"
 	"comicnest/internal/config"
 	"comicnest/internal/covers"
 	"comicnest/internal/library"
@@ -57,7 +56,7 @@ func newMultiLibraryTestServer(t *testing.T) *Server {
 		rootA: library.NewScanner(st, cache, rootA),
 		rootB: library.NewScanner(st, cache, rootB),
 	}
-	srv, err := New(cfg, filepath.Join(dir, "config.yaml"), st, cache, scanners, comicvine.New(""))
+	srv, err := New(cfg, st, cache, scanners)
 	if err != nil {
 		t.Fatal(err)
 	}

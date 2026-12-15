@@ -70,16 +70,16 @@ ComicNextClaude/
 └── data/                        # runtime: database.sqlite, covers/ (gitignored)
 ```
 
-## 4. Configuration (`config.yaml`)
+## 4. Configuration (`config.yaml` and the admin panel's settings)
+
+`config.yaml` holds only what the process needs before it can open its database and listen
+(changes need a restart):
 
 ```yaml
 port: 8080
-listen: localhost              # "0.0.0.0" = reachable from the local network (needed by OPDS readers)
+listen: localhost              # "0.0.0.0" = reachable from the local network (needed by OPDS readers and KOReader sync)
 library: "D:/Library"          # comic library root
 data_dir: "./data"             # sqlite database + cover cache
-comicvine_api_key: ""          # empty = ComicVine features disabled (the UI says so)
-opds_enabled: false            # OPDS catalog under /opds (see §9a)
-page_size: 60                  # series tiles per library page; 0 = no pagination
 panel_detection:               # Guided View panel detector (internal/panels)
   sensitivity: normal          # low | normal | high (COMICNEST_PANEL_SENSITIVITY)
   # gutter_tolerance: 0        # advanced: gutter colour tolerance, 0..128 gray levels; 0 = automatic
@@ -89,6 +89,24 @@ panel_detection:               # Guided View panel detector (internal/panels)
 When the file is missing, the app writes a default config and logs instructions to fill it in.
 User accounts are **not** part of this file — they live in the database and are managed from the
 admin panel in the browser (`/admin`, see below), not by editing YAML.
+
+**Settings (admin panel → Configuration).** `config.Settings`: the ComicVine API key (`""` =
+ComicVine features disabled, the UI says so), `opds_enabled` (OPDS catalog, §9a, default false),
+`kosync_enabled` (KOReader sync, §9b, default false) and `page_size` (series tiles per library
+page, default 60, 0 = no pagination). Stored in the `settings` table (key/value text, a missing
+row = the default; `Store.GetSettings`/`SetSettings`), edited at `POST /admin/config` and applied at
+once with no restart (`Server.applySettings`): the ComicVine client takes the new key
+(`comicvine.Client.SetAPIKey`, the rate limit stays shared), the OPDS and `/kosync` routes are
+always mounted and answer the catch-all 404 while switched off (`Server.whenEnabled`), and the page
+size is read per request. `COMICNEST_COMICVINE_API_KEY`, `COMICNEST_OPDS_ENABLED`,
+`COMICNEST_KOSYNC_ENABLED` and `COMICNEST_PAGE_SIZE` override the stored value
+(`Settings.ApplyEnv`; an invalid one stops the startup); such a field is shown disabled in the
+panel (the key itself is never echoed) and a save keeps its stored value, so an environment value
+is never written to the database. *Migration:* these four were `config.yaml` keys; the file is
+still parsed for them (`Config.Legacy`), and at startup (`Server.loadSettings`) a key present in
+the file but not in the database is moved into the database, while one the database already has
+is ignored — both are logged with a request to delete the key from the file. The app never writes
+`config.yaml` except to create the default one.
 
 **Panel detection (`panel_detection`).** Maps to `panels.Options` for the guided view (§9, the
 `/issues/{id}/pages/{n}/panels` endpoint). `sensitivity` picks a preset — low: cut bands ≥95% gutter, erosion 1 px, smallest
@@ -113,8 +131,9 @@ and the main-menu library switcher (below, and §9). `libraries` has no `COMICNE
 only the single-library `library` key does, via `COMICNEST_LIBRARY`.
 
 **The `config_example.yaml` file** (at the repo root, versioned) is the template shown to users
-and the single full list of options: every key there has a comment saying what it does and what
-values it accepts. **Rule:** every config change (a new key, a rename or a default-value change,
+and the single full list of `config.yaml` options (its header also names the admin panel's
+settings and their environment variables): every key there has a comment saying what it does and
+what values it accepts. **Rule:** every config change (a new key, a rename or a default-value change,
 a removal) goes into `config_example.yaml` with a description in the same commit — and into the
 block above and into the README. The real `config.yaml` (with the API key) stays in `.gitignore`.
 The API key **never goes into the code** (the old project hardcoded it — see §10).
@@ -151,8 +170,8 @@ missing files, scan history; per library in multi-library mode), **Users** (`/ad
 panel (`adminData.Tab`, picked by `adminTabFor`). A form post redirects back to its tab
 (`adminURL`), and a validation error re-renders the tab owning the endpoint (`/admin/users…` →
 Users, `/admin/config…` → Configuration). The tab strip carries small badges: the missing-file count
-on Library, the account count on Users, and "!" on Configuration while a restart is pending (the
-restart banner itself shows on every tab).
+on Library and the account count on Users. Nothing on the Configuration tab needs a restart (see
+Settings above).
 
 *Account management* (Users tab, admin only): an account table (login, ✓ for admins, last login —
 "never" when empty, creation date) with grant/revoke admin, change password and delete actions,
@@ -184,7 +203,7 @@ single-library installs.
 
 **Library pagination (`page_size`).** The home view splits the filtered series list into pages of
 `page_size` tiles (default 60; `?page=N` parameter, sort and filter preserved in pager links). `0`
-disables pagination; a negative value is a config error. Does not apply to OPDS (a fixed 50
+disables pagination; the admin panel rejects a negative value. An admin-panel setting (§4). Does not apply to OPDS (a fixed 50
 entries).
 
 The server listens on `localhost` only by default. `listen: 0.0.0.0` exposes the app on the local
@@ -576,7 +595,8 @@ KOReader, Mihon via an extension). The whole catalog — feeds, covers and the f
 lives under the `/opds` prefix, so HTTP Basic auth (accounts from the `users` table, §4) covers
 everything a reader touches; the logged-in user lands in the request context, so `pse:lastRead`,
 "Currently reading" and streaming progress are theirs. With no accounts the catalog is open (an
-anonymous reader). When OPDS is disabled, the routes aren't registered (404 from the catch-all).
+anonymous reader). The routes are always registered; while OPDS is switched off in the admin
+panel (§4) they answer the catch-all 404, so the toggle applies without a restart.
 
 With multiple libraries configured (§4), OPDS still serves one combined catalog across all of
 them, regardless of the main menu's library selection — a deliberate scope decision, not a
@@ -640,7 +660,7 @@ request — it made a bigger mess than a plain list in Thorium.
 
 ## 9b. KOReader progress sync (`kosync_enabled: true`)
 
-A server for KOReader's kosync plugin (the koreader-sync-server API) under `/kosync`; set "Custom sync server" to `http://<host>:<port>/kosync`. The routes exist only when enabled (otherwise the catch-all 404); the toggle needs a restart. The `/kosync` paths are outside the web login gate and carry their own header auth.
+A server for KOReader's kosync plugin (the koreader-sync-server API) under `/kosync`; set "Custom sync server" to `http://<host>:<port>/kosync`. The routes are always registered and answer the catch-all 404 while sync is switched off; the toggle applies at once (§4). The `/kosync` paths are outside the web login gate and carry their own header auth.
 
 | Route | Result |
 |---|---|
@@ -656,7 +676,7 @@ A server for KOReader's kosync plugin (the koreader-sync-server API) under `/kos
 
 **Progress.** `kosync_progress(user, document, progress, percentage, device, device_id, timestamp)` stores the last push per user and document id, in or out of the library. For a library issue the page (the `progress` string, else derived from `percentage`, clamped to the page total) goes to `reading_progress` (highest page kept) and `page_reads`; page ≥ total means finished. GET returns the user's `reading_progress` (`device` "ComicNest", `device_id` "comicnest", `percentage` = page/total) when it is strictly newer than the last push, else the stored push.
 
-**Config.** `kosync_enabled` (default false), `COMICNEST_KOSYNC_ENABLED`, editable in Admin → Configuration. The startup output prints the sync URL(s).
+**Config.** `kosync_enabled` (default false), an admin-panel setting (Admin → Configuration, §4), `COMICNEST_KOSYNC_ENABLED`. The startup output prints the sync URL(s) when it is on.
 
 ## 10. Security and quality notes
 

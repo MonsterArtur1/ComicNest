@@ -781,19 +781,6 @@ details.desc .series-desc { margin: 12px 0 4px; }
     color: var(--text-dim);
 }
 
-.restart-banner {
-    max-width: 900px;
-    margin: 0 0 20px;
-    padding: 10px 16px;
-    background: var(--bg-raised);
-    border: 1px solid #e8a33d55;
-    border-left: 3px solid var(--accent);
-    border-radius: 6px;
-    font-size: 13px;
-    color: var(--text);
-}
-.restart-banner-icon { color: var(--accent); margin-right: 4px; }
-
 .admin-tabs {
     max-width: 900px;
     display: flex;

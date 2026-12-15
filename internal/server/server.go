@@ -36,29 +36,16 @@ func displayVersion() string {
 
 // Server holds application dependencies shared by all HTTP handlers.
 type Server struct {
-	// cfgMu guards the fields of cfg the admin panel can edit at runtime
-	// (ComicVineAPIKey, OPDSEnabled, PageSize) — read concurrently by request
-	// handlers, written by handleAdminSaveConfig. Every other field of cfg
-	// (Port, Listen, Library, DataDir) is set once at startup and never
-	// changes, so it's read directly without locking.
-	cfgMu sync.RWMutex
-	cfg   config.Config
-	// configPath is where the admin panel's config edits are persisted; set
-	// once at startup, never changes.
-	configPath string
-	// opdsRoutesRegistered reflects whether OPDS routes were mounted at
-	// startup — unlike cfg.OPDSEnabled, it never changes at runtime, since an
-	// admin-panel edit to opds_enabled needs a restart to (un)mount routes.
-	opdsRoutesRegistered bool
-	// kosyncRoutesRegistered is the same for the KOReader sync routes.
-	kosyncRoutesRegistered bool
-	// activeComicVineAPIKey is the key s.cv was actually built with at
-	// startup — unlike cfg.ComicVineAPIKey, it never changes at runtime,
-	// since an admin-panel edit needs a restart to rebuild the client. The
-	// admin panel diffs the two to show a "restart required" notice.
-	activeComicVineAPIKey string
-	store                 *store.Store
-	covers                *covers.Cache
+	// cfg is config.yaml, set once at startup and never changed.
+	cfg config.Config
+	// settingsMu guards the admin panel's settings (settings.go): stored is
+	// what the database holds, effective adds the COMICNEST_* overrides and
+	// is what runs.
+	settingsMu sync.RWMutex
+	stored     config.Settings
+	effective  config.Settings
+	store      *store.Store
+	covers     *covers.Cache
 	// libraries lists the configured libraries in config order (empty when
 	// none is configured yet). scanners holds one Scanner per library, keyed
 	// by its Path — the same key stamped on series.library (see
@@ -66,7 +53,7 @@ type Server struct {
 	// combined catalog across every library (see handleOPDSSeriesList).
 	libraries []libraryInfo
 	scanners  map[string]*library.Scanner
-	cv        *comicvine.Client
+	cv        *comicvine.Client // its key follows the settings (applySettings)
 	scrape    *scrapeJob
 	releases  *releaseJob // the global "check for new releases" job (releases.go)
 	arcFails  arcFailures // recent failed ComicVine arc fetches (zero value ready)
@@ -133,20 +120,24 @@ func (s *Server) libraryName(path string) string {
 	return libraryFolderName(path)
 }
 
-func New(cfg config.Config, configPath string, st *store.Store, cv *covers.Cache, scanners map[string]*library.Scanner, cvc *comicvine.Client) (*Server, error) {
+// New builds the server. The admin panel's settings are loaded from the
+// database (moving any still found in config.yaml there first, see
+// loadSettings).
+func New(cfg config.Config, st *store.Store, cv *covers.Cache, scanners map[string]*library.Scanner) (*Server, error) {
 	s := &Server{
-		cfg:                   cfg,
-		configPath:            configPath,
-		activeComicVineAPIKey: cfg.ComicVineAPIKey,
-		store:                 st,
-		covers:                cv,
-		libraries:             buildLibraries(cfg.LibraryPaths()),
-		scanners:              scanners,
-		cv:                    cvc,
-		scrape:                &scrapeJob{},
-		releases:              &releaseJob{},
-		sessions:              newSessions(),
-		mux:                   http.NewServeMux(),
+		cfg:       cfg,
+		store:     st,
+		covers:    cv,
+		libraries: buildLibraries(cfg.LibraryPaths()),
+		scanners:  scanners,
+		cv:        comicvine.New(""),
+		scrape:    &scrapeJob{},
+		releases:  &releaseJob{},
+		sessions:  newSessions(),
+		mux:       http.NewServeMux(),
+	}
+	if err := s.loadSettings(cfg.Legacy); err != nil {
+		return nil, fmt.Errorf("settings: %w", err)
 	}
 	if err := s.parseTemplates(); err != nil {
 		return nil, err
@@ -160,28 +151,9 @@ func New(cfg config.Config, configPath string, st *store.Store, cv *covers.Cache
 	return s, nil
 }
 
-// config returns a snapshot of the current configuration. Safe for
-// concurrent use: ComicVineAPIKey, OPDSEnabled and PageSize can change at
-// runtime from the admin panel (see setEditableConfig).
-func (s *Server) config() config.Config {
-	s.cfgMu.RLock()
-	defer s.cfgMu.RUnlock()
-	return s.cfg
-}
-
-// setEditableConfig updates the admin-editable fields and returns the
-// resulting full config, for the caller to persist to disk. The ComicVine
-// key and OPDS toggle only take effect after a restart (the client and
-// routes are built once at startup); the page size applies to the very next
-// request.
-func (s *Server) setEditableConfig(comicVineAPIKey string, opdsEnabled bool, pageSize int) config.Config {
-	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
-	s.cfg.ComicVineAPIKey = comicVineAPIKey
-	s.cfg.OPDSEnabled = opdsEnabled
-	s.cfg.PageSize = pageSize
-	return s.cfg
-}
+// config returns config.yaml's settings (fixed for the process lifetime);
+// the admin panel's ones are settings().
+func (s *Server) config() config.Config { return s.cfg }
 
 // funcMap holds helpers available in every template.
 func (s *Server) funcMap() template.FuncMap {
@@ -191,7 +163,7 @@ func (s *Server) funcMap() template.FuncMap {
 		"truncate":     truncateText,
 		"inc":          func(n int) int { return n + 1 },
 		"dec":          func(n int) int { return n - 1 },
-		"opdsEnabled":  func() bool { return s.opdsRoutesRegistered },
+		"opdsEnabled":  s.opdsOn,
 		"appVersion":   displayVersion,
 		"canRead":      canStreamPages, // in-browser reader works for CBZ/CBR only
 		"libraries":    func() []libraryInfo { return s.libraries },
@@ -380,14 +352,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /admin/config", s.requireAdmin(s.handleAdminSaveConfig))
 	s.mux.HandleFunc("POST /admin/config/test-comicvine", s.requireAdmin(s.handleAdminTestComicVine))
 	s.mux.HandleFunc("POST /admin/libraries/{index}/name", s.requireAdmin(s.handleAdminRenameLibrary))
-	s.opdsRoutesRegistered = s.cfg.OPDSEnabled
-	if s.opdsRoutesRegistered {
-		s.opdsRoutes()
-	}
-	s.kosyncRoutesRegistered = s.cfg.KosyncEnabled
-	if s.kosyncRoutesRegistered {
-		s.kosyncRoutes()
-	}
+	// Always mounted; each answers 404 while switched off in the admin panel.
+	s.opdsRoutes()
+	s.kosyncRoutes()
 	s.mux.HandleFunc("/", s.handleNotFound) // catch-all: styled 404
 }
 
@@ -431,7 +398,7 @@ func (s *Server) ListenAndServe() error {
 		}
 		fmt.Printf("%s http://%s:%d/\n", label, h, s.cfg.Port)
 	}
-	if s.cfg.OPDSEnabled {
+	if s.opdsOn() {
 		for _, h := range hosts {
 			fmt.Printf("OPDS catalog: http://%s:%d/opds\n", h, s.cfg.Port)
 		}
@@ -440,7 +407,7 @@ func (s *Server) ListenAndServe() error {
 		// official builds), so "localhost" is rejected while IPs pass.
 		fmt.Println("OPDS note: Thorium Reader rejects \"localhost\" — use an IP address (127.0.0.1 or the LAN address above)")
 	}
-	if s.cfg.KosyncEnabled {
+	if s.kosyncOn() {
 		for _, h := range hosts {
 			fmt.Printf("KOReader sync server: http://%s:%d/kosync\n", h, s.cfg.Port)
 		}

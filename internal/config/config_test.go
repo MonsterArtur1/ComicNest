@@ -16,20 +16,77 @@ func load(t *testing.T, yaml string) (Config, error) {
 	return Load(path)
 }
 
-func TestOPDSEnabledFlag(t *testing.T) {
+// Keys that moved to the admin panel are only read as Legacy (so the first
+// start can move them into the database) and never written back.
+func TestLegacySettings(t *testing.T) {
 	cfg, err := load(t, "port: 8080\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.OPDSEnabled {
-		t.Error("opds_enabled should default to false")
+	if v := cfg.Legacy.Values(); len(v) != 0 {
+		t.Errorf("no legacy keys in the file, got %v", v)
 	}
-	cfg, err = load(t, "opds_enabled: true\n")
+	cfg, err = load(t, "comicvine_api_key: k\nopds_enabled: true\nkosync_enabled: false\npage_size: 24\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.OPDSEnabled {
-		t.Error("opds_enabled: true not parsed")
+	want := map[string]string{KeyComicVineAPIKey: "k", KeyOPDSEnabled: "true", KeyKosyncEnabled: "false", KeyPageSize: "24"}
+	got := cfg.Legacy.Values()
+	if len(got) != len(want) {
+		t.Fatalf("legacy values = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("legacy %s = %q, want %q", k, got[k], v)
+		}
+	}
+
+	// A created default file has none of them.
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if _, err := Load(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	for _, k := range SettingKeys {
+		if strings.Contains(string(raw), k) {
+			t.Errorf("created config has %q:\n%s", k, raw)
+		}
+	}
+}
+
+func TestSettings(t *testing.T) {
+	if d := SettingsFromMap(nil); d != DefaultSettings() || d.PageSize != DefaultPageSize || d.OPDSEnabled {
+		t.Errorf("defaults = %+v", d)
+	}
+	in := Settings{ComicVineAPIKey: "k", OPDSEnabled: true, KosyncEnabled: true, PageSize: 0}
+	if out := SettingsFromMap(in.Map()); out != in {
+		t.Errorf("round trip = %+v, want %+v", out, in)
+	}
+	if s := SettingsFromMap(map[string]string{KeyPageSize: "-3", KeyOPDSEnabled: "maybe"}); s != DefaultSettings() {
+		t.Errorf("bad stored values should keep the defaults: %+v", s)
+	}
+
+	t.Setenv("COMICNEST_PAGE_SIZE", "12")
+	t.Setenv("COMICNEST_OPDS_ENABLED", "true")
+	t.Setenv("COMICNEST_COMICVINE_API_KEY", "k-from-env")
+	s := DefaultSettings()
+	if err := s.ApplyEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if s.PageSize != 12 || !s.OPDSEnabled || s.ComicVineAPIKey != "k-from-env" || s.KosyncEnabled {
+		t.Errorf("env overrides not applied: %+v", s)
+	}
+	if !SettingEnvPinned(KeyPageSize) || SettingEnvPinned(KeyKosyncEnabled) {
+		t.Error("SettingEnvPinned wrong")
+	}
+	t.Setenv("COMICNEST_OPDS_ENABLED", "maybe")
+	if err := s.ApplyEnv(); err == nil {
+		t.Error("non-boolean COMICNEST_OPDS_ENABLED should be an error")
+	}
+	t.Setenv("COMICNEST_OPDS_ENABLED", "")
+	t.Setenv("COMICNEST_PAGE_SIZE", "-1")
+	if err := s.ApplyEnv(); err == nil {
+		t.Error("negative COMICNEST_PAGE_SIZE should be an error")
 	}
 }
 
@@ -40,29 +97,6 @@ func TestDefaultListen(t *testing.T) {
 	}
 	if !strings.EqualFold(cfg.Listen, "localhost") {
 		t.Errorf("default listen = %q", cfg.Listen)
-	}
-}
-
-func TestPageSize(t *testing.T) {
-	cfg, err := load(t, "port: 8080\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.PageSize != DefaultPageSize {
-		t.Errorf("default page_size = %d, want %d", cfg.PageSize, DefaultPageSize)
-	}
-	cfg, err = load(t, "page_size: 24\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.PageSize != 24 {
-		t.Errorf("page_size: 24 not parsed, got %d", cfg.PageSize)
-	}
-	if cfg, err := load(t, "page_size: 0\n"); err != nil || cfg.PageSize != 0 {
-		t.Errorf("page_size: 0 (no pagination) should be accepted: %d, %v", cfg.PageSize, err)
-	}
-	if _, err := load(t, "page_size: -1\n"); err == nil {
-		t.Error("negative page_size should be a config error")
 	}
 }
 
@@ -127,17 +161,14 @@ func TestEnvOverrides(t *testing.T) {
 	t.Setenv("COMICNEST_LIBRARY", "/comics")
 	t.Setenv("COMICNEST_DATA_DIR", "/data")
 	t.Setenv("COMICNEST_PORT", "9090")
-	t.Setenv("COMICNEST_PAGE_SIZE", "12")
-	t.Setenv("COMICNEST_OPDS_ENABLED", "true")
 	t.Setenv("COMICNEST_COMICVINE_API_KEY", "k-from-env")
 
 	// Existing file: env wins over file values.
-	cfg, err := load(t, "port: 8080\nlisten: localhost\nlibrary: D:/x\ncomicvine_api_key: k-file\n")
+	cfg, err := load(t, "port: 8080\nlisten: localhost\nlibrary: D:/x\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Listen != "0.0.0.0" || cfg.Library != "/comics" || cfg.DataDir != "/data" || cfg.Port != 9090 ||
-		cfg.PageSize != 12 || !cfg.OPDSEnabled || cfg.ComicVineAPIKey != "k-from-env" {
+	if cfg.Listen != "0.0.0.0" || cfg.Library != "/comics" || cfg.DataDir != "/data" || cfg.Port != 9090 {
 		t.Errorf("env overrides not applied: %+v", cfg)
 	}
 
@@ -153,6 +184,10 @@ func TestEnvOverrides(t *testing.T) {
 			t.Errorf("created config missing %q:\n%s", want, raw)
 		}
 	}
+	// A setting's env value (here the API key) is never written to the file.
+	if strings.Contains(string(raw), "k-from-env") {
+		t.Errorf("created config holds the env API key:\n%s", raw)
+	}
 
 	// Empty value = not set; garbage is an error.
 	t.Setenv("COMICNEST_PORT", "")
@@ -162,10 +197,5 @@ func TestEnvOverrides(t *testing.T) {
 	t.Setenv("COMICNEST_PORT", "abc")
 	if _, err := load(t, "port: 8081\n"); err == nil {
 		t.Error("non-numeric COMICNEST_PORT should be an error")
-	}
-	t.Setenv("COMICNEST_PORT", "")
-	t.Setenv("COMICNEST_OPDS_ENABLED", "maybe")
-	if _, err := load(t, "port: 8081\n"); err == nil {
-		t.Error("non-boolean COMICNEST_OPDS_ENABLED should be an error")
 	}
 }

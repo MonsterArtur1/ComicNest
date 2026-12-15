@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"comicnest/internal/config"
 	"comicnest/internal/store"
 )
 
@@ -42,7 +43,7 @@ func titles(body string) []string {
 
 func TestHomePagination(t *testing.T) {
 	srv, cbz := newTestServer(t, false)
-	srv.cfg.PageSize = 4
+	setSettings(srv, func(s *config.Settings) { s.PageSize = 4 })
 	addSeries(t, srv.store, filepath.Dir(cbz), 10) // + "Saga" = 11 series → 3 pages
 	h := srv.Handler()
 
@@ -88,7 +89,7 @@ func TestHomePagination(t *testing.T) {
 
 func TestHomePaginationDisabled(t *testing.T) {
 	srv, cbz := newTestServer(t, false)
-	srv.cfg.PageSize = 0
+	setSettings(srv, func(s *config.Settings) { s.PageSize = 0 })
 	addSeries(t, srv.store, filepath.Dir(cbz), 5)
 	body := get(t, srv.Handler(), "/", nil).Body.String()
 	if got := len(titles(body)); got != 6 {

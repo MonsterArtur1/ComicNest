@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"comicnest/internal/comicvine"
 	"comicnest/internal/config"
 	"comicnest/internal/store"
 )
@@ -303,65 +302,63 @@ func TestAdminScanHistory(t *testing.T) {
 	}
 }
 
-// TestAdminSaveConfig checks that the Configuration form persists the
-// ComicVine key, OPDS toggle and page size to config.yaml, applies the page
-// size immediately (no restart needed, unlike the other two), and rejects a
-// bad page size without touching the file.
+// TestAdminSaveConfig checks that the Configuration form stores the
+// ComicVine key, OPDS and KOReader sync toggles and page size in the
+// database, applies all of them at once (no restart), and rejects a bad page
+// size without changing anything.
 func TestAdminSaveConfig(t *testing.T) {
 	srv, _ := newTestServer(t, false)
 	h := srv.Handler()
 	mustCreateUser(t, srv.store, "admin", "adminpass", true)
 	c := login(t, h, "admin", "adminpass")
 
-	rec := postAs(t, h, c, "/admin/config", "comicvine_api_key=abc123&opds_enabled=1&page_size=15")
+	if srv.cv.Enabled() {
+		t.Fatal("ComicVine should start disabled")
+	}
+	rec := postAs(t, h, c, "/admin/config", "comicvine_api_key=abc123&opds_enabled=1&kosync_enabled=1&page_size=15")
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin?tab=config" {
 		t.Fatalf("save config: %d -> %q\n%s", rec.Code, rec.Header().Get("Location"), rec.Body)
 	}
 
-	// The page size applies right away.
-	if got := srv.config().PageSize; got != 15 {
-		t.Errorf("page size not applied live: got %d, want 15", got)
+	// Everything applies right away.
+	want := config.Settings{ComicVineAPIKey: "abc123", OPDSEnabled: true, KosyncEnabled: true, PageSize: 15}
+	if got := srv.settings(); got != want {
+		t.Errorf("settings not applied live: %+v, want %+v", got, want)
+	}
+	if !srv.cv.Enabled() {
+		t.Error("ComicVine client should be enabled with the new key")
 	}
 
-	// Everything (including the fields that need a restart) is on disk.
-	saved, err := config.Load(srv.configPath)
+	// They are in the database: a new server over the same store has them.
+	again, err := New(srv.cfg, srv.store, srv.covers, srv.scanners)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.ComicVineAPIKey != "abc123" || !saved.OPDSEnabled || saved.PageSize != 15 {
-		t.Errorf("config.yaml not updated as expected: %+v", saved)
+	if got := again.settings(); got != want {
+		t.Errorf("settings after restart = %+v, want %+v", got, want)
 	}
+
 	body := get(t, h, "/admin?tab=config", asUser(c)).Body.String()
 	if !strings.Contains(body, `value="abc123"`) {
 		t.Errorf("admin panel should reflect the saved key:\n%s", body)
 	}
-
-	// The ComicVine key and OPDS toggle need a restart to actually take
-	// effect (the client and routes were built at startup with the old
-	// values), so the panel should banner that until then.
-	if !strings.Contains(body, "restart-banner") || !strings.Contains(body, "Restart required") {
-		t.Errorf("admin panel should show a restart-pending banner after saving the key and OPDS toggle:\n%s", body)
+	if strings.Contains(body, "Restart required") {
+		t.Errorf("no restart notice expected any more:\n%s", body)
 	}
 
-	// A freshly started server (config.yaml already has the saved values, so
-	// the client/routes it builds match what's on disk) shows no banner.
-	restarted, err := New(saved, srv.configPath, srv.store, srv.covers, srv.scanners, comicvine.New(saved.ComicVineAPIKey))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rh := restarted.Handler()
-	rc := login(t, rh, "admin", "adminpass")
-	if body := get(t, rh, "/admin", asUser(rc)).Body.String(); strings.Contains(body, "restart-banner") {
-		t.Errorf("a freshly restarted server should not show the restart-pending banner:\n%s", body)
-	}
-
-	// A bad page size is rejected and doesn't touch what's saved.
-	rec = postAs(t, h, c, "/admin/config", "comicvine_api_key=abc123&page_size=-5")
+	// A bad page size is rejected and changes nothing.
+	rec = postAs(t, h, c, "/admin/config", "comicvine_api_key=other&page_size=-5")
 	if !strings.Contains(rec.Body.String(), "non-negative") {
 		t.Errorf("negative page_size should error:\n%s", rec.Body)
 	}
-	if got := srv.config().PageSize; got != 15 {
-		t.Errorf("page size should be unchanged after a rejected save: got %d", got)
+	if got := srv.settings(); got != want {
+		t.Errorf("settings should be unchanged after a rejected save: %+v", got)
+	}
+
+	// Clearing the key disables ComicVine again.
+	postAs(t, h, c, "/admin/config", "comicvine_api_key=&page_size=15")
+	if srv.cv.Enabled() {
+		t.Error("ComicVine client should be disabled after clearing the key")
 	}
 }
 

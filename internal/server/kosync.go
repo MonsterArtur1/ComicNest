@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"comicnest/internal/config"
 	"comicnest/internal/kosync"
 	"comicnest/internal/opds"
 	"comicnest/internal/store"
@@ -37,29 +36,24 @@ import (
 
 const kosyncDeviceName = "ComicNest"
 
-// kosyncRoutes registers the KOReader sync API under /kosync.
+// kosyncRoutes registers the KOReader sync API under /kosync; it answers 404
+// while sync is switched off in the admin panel.
 func (s *Server) kosyncRoutes() {
-	s.mux.HandleFunc("GET /kosync/healthcheck", s.handleKosyncHealth)
-	s.mux.HandleFunc("POST /kosync/users/create", s.handleKosyncRegister)
-	s.mux.HandleFunc("GET /kosync/users/auth", s.kosyncAuth(s.handleKosyncAuth))
-	s.mux.HandleFunc("PUT /kosync/syncs/progress", s.kosyncAuth(s.handleKosyncPut))
-	s.mux.HandleFunc("GET /kosync/syncs/progress/{document}", s.kosyncAuth(s.handleKosyncGet))
-}
-
-// setKosyncEnabled updates the admin-editable kosync toggle (it takes effect
-// after a restart, like OPDS) and returns the resulting full config.
-func (s *Server) setKosyncEnabled(enabled bool) config.Config {
-	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
-	s.cfg.KosyncEnabled = enabled
-	return s.cfg
+	handle := func(pattern string, h http.HandlerFunc) {
+		s.mux.HandleFunc(pattern, s.whenEnabled(s.kosyncOn, h))
+	}
+	handle("GET /kosync/healthcheck", s.handleKosyncHealth)
+	handle("POST /kosync/users/create", s.handleKosyncRegister)
+	handle("GET /kosync/users/auth", s.kosyncAuth(s.handleKosyncAuth))
+	handle("PUT /kosync/syncs/progress", s.kosyncAuth(s.handleKosyncPut))
+	handle("GET /kosync/syncs/progress/{document}", s.kosyncAuth(s.handleKosyncGet))
 }
 
 // rememberKosyncKey stores the KOReader verifier for an account whose
-// plaintext password was just seen. No-op unless kosync routes are mounted, so
-// an md5 is never kept for a feature nobody turned on.
+// plaintext password was just seen. No-op while sync is switched off, so an
+// md5 is never kept for a feature nobody turned on.
 func (s *Server) rememberKosyncKey(name, password string) {
-	if !s.kosyncRoutesRegistered || name == "" {
+	if !s.kosyncOn() || name == "" {
 		return
 	}
 	if err := s.store.SetUserKosyncKey(name, kosync.PasswordKey(password)); err != nil {

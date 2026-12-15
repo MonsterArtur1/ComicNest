@@ -15,7 +15,6 @@ import (
 	"strings"
 	"testing"
 
-	"comicnest/internal/comicvine"
 	"comicnest/internal/config"
 	"comicnest/internal/covers"
 	"comicnest/internal/library"
@@ -82,12 +81,14 @@ func newTestServer(t *testing.T, opdsEnabled bool) (*Server, string) {
 		t.Fatal(err)
 	}
 	cache := covers.New(coversDir)
-	cfg := config.Config{Port: 8080, Listen: "localhost", Library: dir, DataDir: dir, OPDSEnabled: opdsEnabled}
-	configPath := filepath.Join(dir, "config.yaml")
+	cfg := config.Config{Port: 8080, Listen: "localhost", Library: dir, DataDir: dir}
 	scanners := map[string]*library.Scanner{dir: library.NewScanner(st, cache, dir)}
-	srv, err := New(cfg, configPath, st, cache, scanners, comicvine.New(""))
+	srv, err := New(cfg, st, cache, scanners)
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
+	}
+	if opdsEnabled {
+		setSettings(srv, func(s *config.Settings) { s.OPDSEnabled = true })
 	}
 	return srv, cbz
 }

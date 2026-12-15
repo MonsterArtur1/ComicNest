@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"comicnest/internal/comicvine"
 	"comicnest/internal/config"
 	"comicnest/internal/covers"
 	"comicnest/internal/library"
@@ -79,11 +78,6 @@ func main() {
 		log.Printf("startup: %d issue(s) from a library no longer in config.yaml marked missing (see the admin panel's Missing files section)", n)
 	}
 	log.Printf("database: %s", dbPath)
-	if cfg.ComicVineAPIKey == "" {
-		log.Printf("comicvine: disabled (no API key in config.yaml)")
-	} else {
-		log.Printf("comicvine: enabled")
-	}
 	userCount, err := st.CountUsers()
 	if err != nil {
 		log.Fatalf("store: counting users: %v", err)
@@ -93,24 +87,6 @@ func main() {
 	} else {
 		log.Printf("users: none yet — app runs open; the first visitor is an anonymous admin who can create one at /admin")
 	}
-	switch {
-	case !cfg.OPDSEnabled:
-		log.Printf("opds: disabled (set opds_enabled: true in config.yaml)")
-	case userCount > 0:
-		log.Printf("opds: enabled (basic auth with user accounts)")
-	default:
-		log.Printf("opds: enabled (no auth yet)")
-	}
-	if cfg.OPDSEnabled && cfg.Listen == "localhost" {
-		log.Printf("opds: listening on localhost only — set listen: 0.0.0.0 to reach the catalog from other devices")
-	}
-
-	if cfg.KosyncEnabled {
-		log.Printf("kosync: enabled (KOReader progress sync at /kosync; accounts log in to the web UI once to enable sync)")
-	} else {
-		log.Printf("kosync: disabled (set kosync_enabled: true in config.yaml)")
-	}
-
 	coverCache := covers.New(coversDir)
 	// A scanner per configured library; with none configured, a single
 	// placeholder scanner (root "") keeps the "set the library path" error
@@ -124,9 +100,33 @@ func main() {
 		}
 	}
 
-	srv, err := server.New(cfg, *configPath, st, coverCache, scanners, comicvine.New(cfg.ComicVineAPIKey))
+	srv, err := server.New(cfg, st, coverCache, scanners)
 	if err != nil {
 		log.Fatalf("server: %v", err)
+	}
+	// The admin panel's settings (database, see server/settings.go) are
+	// known only now; they can change at runtime without a restart.
+	set := srv.Settings()
+	if set.ComicVineAPIKey == "" {
+		log.Printf("comicvine: disabled (no API key — set one in the admin panel)")
+	} else {
+		log.Printf("comicvine: enabled")
+	}
+	switch {
+	case !set.OPDSEnabled:
+		log.Printf("opds: disabled (enable it in the admin panel)")
+	case userCount > 0:
+		log.Printf("opds: enabled (basic auth with user accounts)")
+	default:
+		log.Printf("opds: enabled (no auth yet)")
+	}
+	if (set.OPDSEnabled || set.KosyncEnabled) && cfg.Listen == "localhost" {
+		log.Printf("listening on localhost only — set listen: 0.0.0.0 in config.yaml to reach OPDS/KOReader sync from other devices")
+	}
+	if set.KosyncEnabled {
+		log.Printf("kosync: enabled (KOReader progress sync at /kosync; accounts log in to the web UI once to enable sync)")
+	} else {
+		log.Printf("kosync: disabled (enable it in the admin panel)")
 	}
 	log.Fatal(srv.ListenAndServe())
 }

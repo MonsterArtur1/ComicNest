@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"comicnest/internal/config"
 	"comicnest/internal/kosync"
 	"comicnest/internal/store"
 )
@@ -27,9 +28,7 @@ type kosyncFixture struct {
 func newKosyncFixture(t *testing.T) *kosyncFixture {
 	t.Helper()
 	srv, cbz := newTestServer(t, false)
-	srv.cfg.KosyncEnabled = true
-	srv.kosyncRoutesRegistered = true
-	srv.kosyncRoutes()
+	setSettings(srv, func(s *config.Settings) { s.KosyncEnabled = true })
 
 	issue, err := srv.store.GetIssue(1)
 	if err != nil || issue == nil {
@@ -168,9 +167,7 @@ func TestKosyncAuth(t *testing.T) {
 func TestKosyncNoKeyUntilLoginAfterEnable(t *testing.T) {
 	srv, _ := newTestServer(t, false)
 	mustCreateUser(t, srv.store, "carol", "pw", false) // created while kosync was off
-	srv.cfg.KosyncEnabled = true
-	srv.kosyncRoutesRegistered = true
-	srv.kosyncRoutes()
+	setSettings(srv, func(s *config.Settings) { s.KosyncEnabled = true })
 	f := &kosyncFixture{srv: srv, h: srv.Handler()}
 
 	if rec := f.do("GET", "/kosync/users/auth", "carol", "pw", ""); rec.Code != 401 {
@@ -382,8 +379,7 @@ func TestKosyncGetFromWebReaderOnly(t *testing.T) {
 
 func TestKosyncOpenWithoutAccounts(t *testing.T) {
 	srv, _ := newTestServer(t, false)
-	srv.kosyncRoutesRegistered = true
-	srv.kosyncRoutes()
+	setSettings(srv, func(s *config.Settings) { s.KosyncEnabled = true })
 	f := &kosyncFixture{srv: srv, h: srv.Handler()}
 	if rec := f.do("GET", "/kosync/users/auth", "", "", ""); rec.Code != 200 {
 		t.Errorf("open auth: %d", rec.Code)

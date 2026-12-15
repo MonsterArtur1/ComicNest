@@ -9,10 +9,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Config holds all application settings, loaded from config.yaml. User
-// accounts are not part of it — they live in the database (see
-// internal/store/users.go) and are managed from the admin panel (/admin) at
-// runtime, not by editing this file.
+// Config holds the startup settings loaded from config.yaml: what the app
+// needs before it can open its database and listen. Everything else is edited
+// from the admin panel (/admin) and kept in the database: user accounts
+// (internal/store/users.go), library display names and the options in
+// Settings (settings.go).
 type Config struct {
 	Port int `yaml:"port"`
 	// Listen is the interface to bind to. "localhost" keeps the app private to
@@ -27,20 +28,14 @@ type Config struct {
 	// Library (if set) is used as the sole library, so existing single-folder
 	// configs keep working unchanged. OPDS is unaffected either way: it
 	// always serves one combined catalog across every configured library.
-	Libraries       []string `yaml:"libraries,omitempty"`
-	DataDir         string   `yaml:"data_dir"`
-	ComicVineAPIKey string   `yaml:"comicvine_api_key"`
-	// OPDSEnabled turns on the OPDS catalog for external comic readers. The
-	// catalog is protected with HTTP Basic auth using the accounts table.
-	OPDSEnabled bool `yaml:"opds_enabled"`
-	// KosyncEnabled turns on the KOReader progress-sync server under /kosync,
-	// authenticated with the account name and password (see §9b).
-	KosyncEnabled bool `yaml:"kosync_enabled"`
-	// PageSize is the number of series tiles per page of the library grid.
-	// 0 disables pagination (everything on one page).
-	PageSize int `yaml:"page_size"`
+	Libraries []string `yaml:"libraries,omitempty"`
+	DataDir   string   `yaml:"data_dir"`
 	// PanelDetection tunes the reader's Guided View panel detector.
 	PanelDetection PanelDetection `yaml:"panel_detection"`
+	// Legacy holds the keys that moved to the admin panel (Settings), when an
+	// older config.yaml still has them; main moves them into the database on
+	// the first start and ignores them afterwards.
+	Legacy LegacySettings `yaml:",inline"`
 }
 
 // PanelDetection tunes the Guided View panel detector (internal/panels).
@@ -75,28 +70,22 @@ func (p PanelDetection) validate() error {
 	return nil
 }
 
-// DefaultPageSize is used when config.yaml does not set page_size.
-const DefaultPageSize = 60
-
 func defaults() Config {
 	return Config{
-		Port:            8080,
-		Listen:          "localhost",
-		Library:         "",
-		DataDir:         "./data",
-		ComicVineAPIKey: "",
-		OPDSEnabled:     false,
-		PageSize:        DefaultPageSize,
-		PanelDetection:  PanelDetection{Sensitivity: "normal"},
+		Port:           8080,
+		Listen:         "localhost",
+		Library:        "",
+		DataDir:        "./data",
+		PanelDetection: PanelDetection{Sensitivity: "normal"},
 	}
 }
 
 // EnvPrefix is the prefix of environment variables that override config.yaml
 // (COMICNEST_LISTEN, COMICNEST_PORT, COMICNEST_LIBRARY, COMICNEST_DATA_DIR,
-// COMICNEST_COMICVINE_API_KEY, COMICNEST_OPDS_ENABLED, COMICNEST_KOSYNC_ENABLED,
-// COMICNEST_PAGE_SIZE, COMICNEST_PANEL_SENSITIVITY for panel_detection.sensitivity).
-// The Docker image uses them to point at its volumes; they also let the API
-// key live outside the file.
+// COMICNEST_PANEL_SENSITIVITY for panel_detection.sensitivity) and the admin
+// panel's Settings (COMICNEST_COMICVINE_API_KEY, COMICNEST_OPDS_ENABLED,
+// COMICNEST_KOSYNC_ENABLED, COMICNEST_PAGE_SIZE — see Settings.ApplyEnv).
+// The Docker image uses them to point at its volumes.
 const EnvPrefix = "COMICNEST_"
 
 // Load reads the config file at path and applies environment overrides. If
@@ -134,9 +123,6 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = defaults().DataDir
-	}
-	if cfg.PageSize < 0 {
-		return cfg, fmt.Errorf("invalid page_size %d in %s (0 = no pagination)", cfg.PageSize, path)
 	}
 	if err := cfg.PanelDetection.validate(); err != nil {
 		return cfg, fmt.Errorf("%w in %s", err, path)
@@ -190,43 +176,21 @@ func (c *Config) applyEnv() error {
 	str("LISTEN", &c.Listen)
 	str("LIBRARY", &c.Library)
 	str("DATA_DIR", &c.DataDir)
-	str("COMICVINE_API_KEY", &c.ComicVineAPIKey)
 	str("PANEL_SENSITIVITY", &c.PanelDetection.Sensitivity)
 
-	for _, f := range []struct {
-		key string
-		dst *int
-	}{{"PORT", &c.Port}, {"PAGE_SIZE", &c.PageSize}} {
-		v, ok := os.LookupEnv(EnvPrefix + f.key)
-		if !ok || v == "" {
-			continue
-		}
+	if v, ok := os.LookupEnv(EnvPrefix + "PORT"); ok && v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			return fmt.Errorf("%s%s: %q is not a number", EnvPrefix, f.key, v)
+			return fmt.Errorf("%sPORT: %q is not a number", EnvPrefix, v)
 		}
-		*f.dst = n
-	}
-	if v, ok := os.LookupEnv(EnvPrefix + "OPDS_ENABLED"); ok && v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("%sOPDS_ENABLED: %q is not a boolean", EnvPrefix, v)
-		}
-		c.OPDSEnabled = b
-	}
-	if v, ok := os.LookupEnv(EnvPrefix + "KOSYNC_ENABLED"); ok && v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("%sKOSYNC_ENABLED: %q is not a boolean", EnvPrefix, v)
-		}
-		c.KosyncEnabled = b
+		c.Port = n
 	}
 	return nil
 }
 
-// Save writes cfg to path as YAML, overwriting whatever is there. Used both
-// to create the initial file and by the admin panel, which edits a few
-// fields (ComicVineAPIKey, OPDSEnabled, PageSize) from the browser.
+// Save writes cfg to path as YAML, overwriting whatever is there. Used only
+// to create the initial file; the admin panel never writes config.yaml (its
+// settings live in the database).
 func Save(path string, cfg Config) error {
 	b, err := yaml.Marshal(cfg)
 	if err != nil {

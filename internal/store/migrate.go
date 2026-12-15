@@ -403,6 +403,14 @@ var migrations = []string{
 		PRIMARY KEY (issue_id, page, rtl)
 	);
 	`,
+	// App settings edited from the admin panel (formerly config.yaml keys):
+	// one row per key that was ever set; a missing row means the default.
+	`
+	CREATE TABLE settings (
+		key   TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	);
+	`,
 }
 
 func migrate(db *sql.DB) error {
