@@ -30,61 +30,26 @@ type Config struct {
 	// always serves one combined catalog across every configured library.
 	Libraries []string `yaml:"libraries,omitempty"`
 	DataDir   string   `yaml:"data_dir"`
-	// PanelDetection tunes the reader's Guided View panel detector.
-	PanelDetection PanelDetection `yaml:"panel_detection"`
 	// Legacy holds the keys that moved to the admin panel (Settings), when an
 	// older config.yaml still has them; main moves them into the database on
 	// the first start and ignores them afterwards.
 	Legacy LegacySettings `yaml:",inline"`
 }
 
-// PanelDetection tunes the Guided View panel detector (internal/panels).
-// Zero values mean the defaults; changing any of it recomputes cached panel
-// layouts as pages are opened.
-type PanelDetection struct {
-	// Sensitivity is low, normal (default) or high: high splits more
-	// aggressively (finds more panels, more false splits on busy art), low
-	// only cuts along clean gutters.
-	Sensitivity string `yaml:"sensitivity"`
-	// GutterTolerance (advanced) is how far, in 0..255 gray levels, a pixel
-	// may be from the gutter colour and still count as gutter; 0 = automatic.
-	GutterTolerance int `yaml:"gutter_tolerance,omitempty"`
-	// MinPanelArea (advanced) is the smallest panel as a fraction of the page
-	// area (e.g. 0.01); 0 = the sensitivity's default.
-	MinPanelArea float64 `yaml:"min_panel_area,omitempty"`
-}
-
-// validate reports out-of-range panel detection settings.
-func (p PanelDetection) validate() error {
-	switch strings.ToLower(strings.TrimSpace(p.Sensitivity)) {
-	case "", "low", "normal", "high":
-	default:
-		return fmt.Errorf("invalid panel_detection.sensitivity %q (want low, normal or high)", p.Sensitivity)
-	}
-	if p.GutterTolerance < 0 || p.GutterTolerance > 128 {
-		return fmt.Errorf("invalid panel_detection.gutter_tolerance %d (0..128, 0 = automatic)", p.GutterTolerance)
-	}
-	if p.MinPanelArea < 0 || p.MinPanelArea > 0.5 {
-		return fmt.Errorf("invalid panel_detection.min_panel_area %g (0..0.5, 0 = default)", p.MinPanelArea)
-	}
-	return nil
-}
-
 func defaults() Config {
 	return Config{
-		Port:           8080,
-		Listen:         "localhost",
-		Library:        "",
-		DataDir:        "./data",
-		PanelDetection: PanelDetection{Sensitivity: "normal"},
+		Port:    8080,
+		Listen:  "localhost",
+		Library: "",
+		DataDir: "./data",
 	}
 }
 
 // EnvPrefix is the prefix of environment variables that override config.yaml
-// (COMICNEST_LISTEN, COMICNEST_PORT, COMICNEST_LIBRARY, COMICNEST_DATA_DIR,
-// COMICNEST_PANEL_SENSITIVITY for panel_detection.sensitivity) and the admin
-// panel's Settings (COMICNEST_COMICVINE_API_KEY, COMICNEST_OPDS_ENABLED,
-// COMICNEST_KOSYNC_ENABLED, COMICNEST_PAGE_SIZE — see Settings.ApplyEnv).
+// (COMICNEST_LISTEN, COMICNEST_PORT, COMICNEST_LIBRARY, COMICNEST_DATA_DIR)
+// and the admin panel's Settings (COMICNEST_COMICVINE_API_KEY,
+// COMICNEST_OPDS_ENABLED, COMICNEST_KOSYNC_ENABLED, COMICNEST_PAGE_SIZE,
+// COMICNEST_PANEL_SENSITIVITY, … — see Settings.ApplyEnv).
 // The Docker image uses them to point at its volumes.
 const EnvPrefix = "COMICNEST_"
 
@@ -123,9 +88,6 @@ func Load(path string) (Config, error) {
 	}
 	if cfg.DataDir == "" {
 		cfg.DataDir = defaults().DataDir
-	}
-	if err := cfg.PanelDetection.validate(); err != nil {
-		return cfg, fmt.Errorf("%w in %s", err, path)
 	}
 	cfg.Libraries = cleanLibraries(cfg.Libraries)
 	seen := make(map[string]bool, len(cfg.Libraries))
@@ -176,7 +138,6 @@ func (c *Config) applyEnv() error {
 	str("LISTEN", &c.Listen)
 	str("LIBRARY", &c.Library)
 	str("DATA_DIR", &c.DataDir)
-	str("PANEL_SENSITIVITY", &c.PanelDetection.Sensitivity)
 
 	if v, ok := os.LookupEnv(EnvPrefix + "PORT"); ok && v != "" {
 		n, err := strconv.Atoi(v)

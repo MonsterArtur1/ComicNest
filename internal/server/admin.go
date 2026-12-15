@@ -113,6 +113,15 @@ type adminConfig struct {
 	KosyncEnvPinned    bool
 	PageSize           int
 	PageSizeEnvPinned  bool
+
+	// Guided View panel detection.
+	PanelSensitivity           string
+	PanelSensitivities         []string
+	PanelSensitivityEnvPinned  bool
+	PanelGutterTolerance       int
+	PanelGutterTolerancePinned bool
+	PanelMinArea               float64
+	PanelMinAreaPinned         bool
 }
 
 // cvTestResult is the outcome of a "Test Connection" check, shown inline
@@ -268,6 +277,14 @@ func (s *Server) adminConfigView() adminConfig {
 		KosyncEnvPinned:    config.SettingEnvPinned(config.KeyKosyncEnabled),
 		PageSize:           eff.PageSize,
 		PageSizeEnvPinned:  config.SettingEnvPinned(config.KeyPageSize),
+
+		PanelSensitivity:           eff.PanelSensitivity,
+		PanelSensitivities:         config.PanelSensitivities,
+		PanelSensitivityEnvPinned:  config.SettingEnvPinned(config.KeyPanelSensitivity),
+		PanelGutterTolerance:       eff.PanelGutterTolerance,
+		PanelGutterTolerancePinned: config.SettingEnvPinned(config.KeyPanelGutterTolerance),
+		PanelMinArea:               eff.PanelMinArea,
+		PanelMinAreaPinned:         config.SettingEnvPinned(config.KeyPanelMinArea),
 	}
 	if v.ComicVineEnvPinned {
 		v.ComicVineAPIKey = ""
@@ -595,6 +612,23 @@ func (s *Server) handleAdminSaveConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		next.PageSize = pageSize
+	}
+	for _, f := range []struct{ key, form, label string }{
+		{config.KeyPanelSensitivity, "panel_sensitivity", "Panel detection sensitivity"},
+		{config.KeyPanelGutterTolerance, "panel_gutter_tolerance", "Gutter tolerance"},
+		{config.KeyPanelMinArea, "panel_min_area", "Minimum panel area"},
+	} {
+		if config.SettingEnvPinned(f.key) {
+			continue
+		}
+		v := strings.TrimSpace(r.FormValue(f.form))
+		if v == "" && f.key != config.KeyPanelSensitivity {
+			v = "0" // an emptied advanced field means automatic
+		}
+		if err := next.Set(f.key, v); err != nil {
+			s.renderAdminError(w, r, f.label+": "+err.Error()+".")
+			return
+		}
 	}
 	if err := s.saveSettings(next); err != nil {
 		s.serverError(w, err)

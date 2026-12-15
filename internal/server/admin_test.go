@@ -315,18 +315,23 @@ func TestAdminSaveConfig(t *testing.T) {
 	if srv.cv.Enabled() {
 		t.Fatal("ComicVine should start disabled")
 	}
-	rec := postAs(t, h, c, "/admin/config", "comicvine_api_key=abc123&opds_enabled=1&kosync_enabled=1&page_size=15")
+	rec := postAs(t, h, c, "/admin/config", "comicvine_api_key=abc123&opds_enabled=1&kosync_enabled=1&page_size=15"+
+		"&panel_sensitivity=high&panel_gutter_tolerance=20&panel_min_area=0.02")
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin?tab=config" {
 		t.Fatalf("save config: %d -> %q\n%s", rec.Code, rec.Header().Get("Location"), rec.Body)
 	}
 
 	// Everything applies right away.
-	want := config.Settings{ComicVineAPIKey: "abc123", OPDSEnabled: true, KosyncEnabled: true, PageSize: 15}
+	want := config.Settings{ComicVineAPIKey: "abc123", OPDSEnabled: true, KosyncEnabled: true, PageSize: 15,
+		PanelSensitivity: "high", PanelGutterTolerance: 20, PanelMinArea: 0.02}
 	if got := srv.settings(); got != want {
 		t.Errorf("settings not applied live: %+v, want %+v", got, want)
 	}
 	if !srv.cv.Enabled() {
 		t.Error("ComicVine client should be enabled with the new key")
+	}
+	if o := srv.panelOptions(); o.Sensitivity != "high" || o.GutterTolerance != 20 || o.MinPanelArea != 0.02 {
+		t.Errorf("panel options not applied live: %+v", o)
 	}
 
 	// They are in the database: a new server over the same store has them.
@@ -339,6 +344,9 @@ func TestAdminSaveConfig(t *testing.T) {
 	}
 
 	body := get(t, h, "/admin?tab=config", asUser(c)).Body.String()
+	if !strings.Contains(body, `<option value="high" selected>`) {
+		t.Errorf("admin panel should reflect the saved sensitivity:\n%s", body)
+	}
 	if !strings.Contains(body, `value="abc123"`) {
 		t.Errorf("admin panel should reflect the saved key:\n%s", body)
 	}
@@ -354,9 +362,16 @@ func TestAdminSaveConfig(t *testing.T) {
 	if got := srv.settings(); got != want {
 		t.Errorf("settings should be unchanged after a rejected save: %+v", got)
 	}
+	rec = postAs(t, h, c, "/admin/config", "comicvine_api_key=abc123&page_size=15&panel_sensitivity=high&panel_gutter_tolerance=500")
+	if !strings.Contains(rec.Body.String(), "Gutter tolerance") {
+		t.Errorf("out-of-range gutter tolerance should error:\n%s", rec.Body)
+	}
+	if got := srv.settings(); got != want {
+		t.Errorf("settings should be unchanged after a rejected save: %+v", got)
+	}
 
 	// Clearing the key disables ComicVine again.
-	postAs(t, h, c, "/admin/config", "comicvine_api_key=&page_size=15")
+	postAs(t, h, c, "/admin/config", "comicvine_api_key=&page_size=15&panel_sensitivity=high")
 	if srv.cv.Enabled() {
 		t.Error("ComicVine client should be disabled after clearing the key")
 	}

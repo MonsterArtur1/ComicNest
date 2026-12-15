@@ -303,7 +303,36 @@
         {{if .Config.PageSizeEnvPinned}}
         <p class="hint">Set by the COMICNEST_PAGE_SIZE environment variable — change or unset it there to edit this here.</p>
         {{end}}
-        <p class="hint">Changes apply right away, no restart needed. Port, listen address, library paths, data folder and Guided View tuning still live in config.yaml.</p>
+
+        <h3>Guided View panel detection</h3>
+        <label>Sensitivity
+            <select name="panel_sensitivity"{{if .Config.PanelSensitivityEnvPinned}} disabled{{end}}>
+                {{range .Config.PanelSensitivities}}<option value="{{.}}"{{if eq . $.Config.PanelSensitivity}} selected{{end}}>{{.}}</option>{{end}}
+            </select>
+        </label>
+        {{if .Config.PanelSensitivityEnvPinned}}
+        <p class="hint">Set by the COMICNEST_PANEL_SENSITIVITY environment variable — change or unset it there to edit this here.</p>
+        {{end}}
+        <p class="hint">high splits more aggressively (more panels found on crowded or borderless pages, more false splits on busy art); low only cuts along clean gutters. Pages already analysed are re-detected as they are opened.</p>
+        <details class="admin-advanced"{{if or .Config.PanelGutterTolerance .Config.PanelMinArea}} open{{end}}>
+            <summary>Advanced</summary>
+            <label>Gutter tolerance (0–128 gray levels, 0 = automatic)
+                <input type="number" name="panel_gutter_tolerance" min="0" max="128" step="1" value="{{.Config.PanelGutterTolerance}}"{{if .Config.PanelGutterTolerancePinned}} disabled{{end}}>
+            </label>
+            {{if .Config.PanelGutterTolerancePinned}}
+            <p class="hint">Set by the COMICNEST_PANEL_GUTTER_TOLERANCE environment variable — change or unset it there to edit this here.</p>
+            {{end}}
+            <p class="hint">How far a pixel may be from the gutter colour and still count as gutter.</p>
+            <label>Minimum panel area (fraction of the page, 0–0.5, 0 = sensitivity default)
+                <input type="number" name="panel_min_area" min="0" max="0.5" step="any" value="{{.Config.PanelMinArea}}"{{if .Config.PanelMinAreaPinned}} disabled{{end}}>
+            </label>
+            {{if .Config.PanelMinAreaPinned}}
+            <p class="hint">Set by the COMICNEST_PANEL_MIN_AREA environment variable — change or unset it there to edit this here.</p>
+            {{end}}
+            <p class="hint">Smaller boxes are not treated as panels (e.g. 0.01 = 1% of the page).</p>
+        </details>
+
+        <p class="hint">Changes apply right away, no restart needed. Port, listen address, library paths and data folder still live in config.yaml.</p>
 
         <div class="form-actions">
             <button type="submit" class="btn-primary">Save</button>

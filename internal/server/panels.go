@@ -18,14 +18,14 @@ import (
 // tests can count how often detection actually runs.
 var detectPanels = panels.DetectBytes
 
-// panelOptions maps config.yaml's panel_detection section to detector
+// panelOptions maps the admin panel's Guided View settings to detector
 // options.
 func (s *Server) panelOptions() panels.Options {
-	pd := s.config().PanelDetection
+	set := s.settings()
 	return panels.Options{
-		Sensitivity:     pd.Sensitivity,
-		GutterTolerance: pd.GutterTolerance,
-		MinPanelArea:    pd.MinPanelArea,
+		Sensitivity:     set.PanelSensitivity,
+		GutterTolerance: set.PanelGutterTolerance,
+		MinPanelArea:    set.PanelMinArea,
 	}
 }
 
@@ -37,7 +37,7 @@ func (s *Server) panelOptions() panels.Options {
 // page normally". Each page is analysed once: the result is cached in
 // page_panels, keyed to the archive's size/mtime and the detector version
 // combined with the configured options (panels.Options.CacheVersion), so a
-// changed file, an improved detector or new panel_detection settings
+// changed file, an improved detector or new Guided View settings
 // recompute it.
 func (s *Server) handleIssuePanels(w http.ResponseWriter, r *http.Request) {
 	issue := s.getIssueFromPath(w, r)

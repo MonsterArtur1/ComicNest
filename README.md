@@ -32,7 +32,7 @@ file, no cloud account. Your library is **read-only**, the **app didin't modify*
   zooms and pans from one to the next, then on to the next page. Panel detection runs on the
   server (pure Go, cached per page); pages without a clear panel layout read normally. Toggle it
   with ▦ in the reader toolbar or the `g` key. If it misses panels or splits too eagerly on your
-  comics, tune `panel_detection.sensitivity` in `config.yaml`.
+  comics, tune the panel detection sensitivity in Admin → Configuration.
 - **Serves an OPDS catalog** for comic reader apps on phones and tablets (Panels, Chunky,
   Moon+ Reader, Librera, KOReader, Thorium…). Readers can browse, search, download, or stream
   pages straight from the server without downloading the file.
@@ -126,7 +126,7 @@ To start with a different config file location, run `comicnest -config /path/to/
 ### 3. Configuration
 
 `config.yaml` holds only what the server needs before it starts: port, network interface,
-library folders, data folder and Guided View tuning. A fully commented example is in the
+library folders and data folder. A fully commented example is in the
 repository as [`config_example.yaml`](config_example.yaml); you can copy it and edit. The keys:
 
 ```yaml
@@ -137,13 +137,12 @@ library: "D:/Comics"          # root folder of your comics (scanned recursively:
 #   - "D:/Comics/Marvel"
 #   - "D:/Comics/DC"
 data_dir: ./data              # runtime data: SQLite database and cover cache
-panel_detection:
-  sensitivity: normal         # Guided View panel detection: low | normal | high (high finds more panels, with more false splits)
 ```
 
 Everything else is set from the browser, in the admin panel at `/admin`, and kept in the
 database: user accounts, library display names, and in **Admin → Configuration** the ComicVine
-API key, the OPDS catalog and KOReader sync switches, and series per page. A few things worth
+API key, the OPDS catalog and KOReader sync switches, series per page and Guided View panel
+detection. A few things worth
 knowing:
 
 - **Multiple libraries.** Set `libraries` to a list of folders instead of a single `library` to
@@ -156,12 +155,13 @@ knowing:
   Set `listen: 0.0.0.0` to reach it from phones, tablets and other computers. If you do that,
   create an admin account first, otherwise anyone on the network can edit your library.
 - **Admin → Configuration.** The ComicVine API key (with a "Test Connection" button, so a bad
-  key is caught before it's saved), the OPDS catalog and KOReader sync switches, and series per
-  page. Every change applies at once — no restart. These used to be `config.yaml` keys
-  (`comicvine_api_key`, `opds_enabled`, `kosync_enabled`, `page_size`): if your file still has
-  them, the first start moves their values into the database and the log asks you to delete
-  them from the file; after that they are ignored. Editing `config.yaml` itself (`port`,
-  `listen`, `library`/`libraries`, `data_dir`, `panel_detection`) still needs a restart.
+  key is caught before it's saved), the OPDS catalog and KOReader sync switches, series per
+  page and Guided View panel detection. Every change applies at once — no restart. These used to
+  be `config.yaml` keys (`comicvine_api_key`, `opds_enabled`, `kosync_enabled`, `page_size`, the
+  `panel_detection` section): if your file still has them, the first start moves their values
+  into the database and the log asks you to delete them from the file; after that they are
+  ignored. Editing `config.yaml` itself (`port`, `listen`, `library`/`libraries`, `data_dir`)
+  still needs a restart.
 - **User accounts and the admin panel.** Until you create the first account, ComicNest runs
   wide open and treats you as an anonymous admin, so you can visit `/admin` and create one —
   it becomes an admin automatically. From then on the web UI asks for a login, and OPDS reader
@@ -173,17 +173,19 @@ knowing:
   last remaining admin is protected from demotion/deletion).
 - **ComicVine.** Without a key everything works, but matching and metadata download are
   disabled and the interface says so. Get a free key at comicvine.gamespot.com/api.
-- **Guided View panel detection.** `panel_detection.sensitivity` is `normal` by default; `high`
-  splits more aggressively (more panels found on crowded or borderless pages, more false splits
-  on busy art), `low` only trusts clean gutters. Two advanced overrides, `gutter_tolerance` and
-  `min_panel_area`, are described in `config_example.yaml`. Changes need a restart; cached panel
-  layouts are recomputed automatically. Developers can inspect the detector on their own
+- **Guided View panel detection** (Admin → Configuration). Sensitivity is `normal` by default;
+  `high` splits more aggressively (more panels found on crowded or borderless pages, more false
+  splits on busy art), `low` only trusts clean gutters. Under "Advanced" there are two overrides:
+  gutter tolerance (how far a pixel may be from the gutter colour, 0..128, 0 = automatic) and
+  minimum panel area (fraction of the page, 0 = the sensitivity's default). Changes apply at
+  once; pages already analysed are re-detected as they are opened. Developers can inspect the detector on their own
   comics with `go run ./cmd/panelsdebug -out <dir> <archives or folders>` (overlay PNGs; `-eval`
   scores it against a hand-made ground-truth file).
 - **Environment variables.** Every `config.yaml` key can be overridden with `COMICNEST_<KEY>`
   (for example `COMICNEST_LISTEN=0.0.0.0`), and so can the admin panel's settings
   (`COMICNEST_COMICVINE_API_KEY`, `COMICNEST_OPDS_ENABLED`, `COMICNEST_KOSYNC_ENABLED`,
-  `COMICNEST_PAGE_SIZE`) — such a field is then locked in the admin panel, and its environment
+  `COMICNEST_PAGE_SIZE`, `COMICNEST_PANEL_SENSITIVITY`, `COMICNEST_PANEL_GUTTER_TOLERANCE`,
+  `COMICNEST_PANEL_MIN_AREA`) — such a field is then locked in the admin panel, and its environment
   value is never saved anywhere. `COMICNEST_CONFIG` sets the config file path. Values from the
   environment win over the file and the database. This is what the Docker
   image uses, but it works anywhere.

@@ -58,7 +58,7 @@ func TestSettings(t *testing.T) {
 	if d := SettingsFromMap(nil); d != DefaultSettings() || d.PageSize != DefaultPageSize || d.OPDSEnabled {
 		t.Errorf("defaults = %+v", d)
 	}
-	in := Settings{ComicVineAPIKey: "k", OPDSEnabled: true, KosyncEnabled: true, PageSize: 0}
+	in := Settings{ComicVineAPIKey: "k", OPDSEnabled: true, KosyncEnabled: true, PageSize: 0, PanelSensitivity: "high"}
 	if out := SettingsFromMap(in.Map()); out != in {
 		t.Errorf("round trip = %+v, want %+v", out, in)
 	}
@@ -100,29 +100,53 @@ func TestDefaultListen(t *testing.T) {
 	}
 }
 
-func TestPanelDetection(t *testing.T) {
-	cfg, err := load(t, "port: 8080\n")
+// The former panel_detection section is read only as Legacy; values are
+// validated like the admin panel's (an invalid one is left out).
+func TestPanelDetectionSettings(t *testing.T) {
+	if d := DefaultSettings(); d.PanelSensitivity != "normal" || d.PanelGutterTolerance != 0 || d.PanelMinArea != 0 {
+		t.Errorf("panel defaults = %+v", d)
+	}
+	cfg, err := load(t, "panel_detection:\n  sensitivity: high\n  gutter_tolerance: 30\n  min_panel_area: 0.02\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.PanelDetection.Sensitivity != "normal" {
-		t.Errorf("default panel_detection.sensitivity = %q, want normal", cfg.PanelDetection.Sensitivity)
+	got := SettingsFromMap(cfg.Legacy.Values())
+	if got.PanelSensitivity != "high" || got.PanelGutterTolerance != 30 || got.PanelMinArea != 0.02 {
+		t.Errorf("legacy panel_detection not read: %+v", got)
 	}
-	cfg, err = load(t, "panel_detection:\n  sensitivity: high\n  gutter_tolerance: 30\n  min_panel_area: 0.02\n")
+	cfg, err = load(t, "panel_detection:\n  sensitivity: extreme\n  gutter_tolerance: -1\n  min_panel_area: 0.9\n")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("an invalid legacy section must not stop the startup: %v", err)
 	}
-	if p := cfg.PanelDetection; p.Sensitivity != "high" || p.GutterTolerance != 30 || p.MinPanelArea != 0.02 {
-		t.Errorf("panel_detection not parsed: %+v", p)
+	if v := cfg.Legacy.Values(); len(v) != 0 {
+		t.Errorf("invalid legacy values should be left out: %v", v)
 	}
-	for _, bad := range []string{
-		"panel_detection:\n  sensitivity: extreme\n",
-		"panel_detection:\n  gutter_tolerance: -1\n",
-		"panel_detection:\n  min_panel_area: 0.9\n",
+
+	var s Settings
+	for _, bad := range [][2]string{
+		{KeyPanelSensitivity, "extreme"}, {KeyPanelGutterTolerance, "129"}, {KeyPanelGutterTolerance, "-1"},
+		{KeyPanelMinArea, "0.9"}, {KeyPanelMinArea, "x"},
 	} {
-		if _, err := load(t, bad); err == nil {
-			t.Errorf("%q: want a config error", bad)
+		if err := s.Set(bad[0], bad[1]); err == nil {
+			t.Errorf("Set(%s, %q): want an error", bad[0], bad[1])
 		}
+	}
+	if err := s.Set(KeyPanelSensitivity, " High "); err != nil || s.PanelSensitivity != "high" {
+		t.Errorf("sensitivity should be case-insensitive: %q, %v", s.PanelSensitivity, err)
+	}
+	if err := s.Set(KeyPanelSensitivity, ""); err != nil || s.PanelSensitivity != "normal" {
+		t.Errorf("empty sensitivity = normal: %q, %v", s.PanelSensitivity, err)
+	}
+	in := Settings{PageSize: 1, PanelSensitivity: "low", PanelGutterTolerance: 12, PanelMinArea: 0.015}
+	if out := SettingsFromMap(in.Map()); out != in {
+		t.Errorf("round trip = %+v, want %+v", out, in)
+	}
+
+	t.Setenv("COMICNEST_PANEL_SENSITIVITY", "low")
+	t.Setenv("COMICNEST_PANEL_MIN_AREA", "0.03")
+	e := DefaultSettings()
+	if err := e.ApplyEnv(); err != nil || e.PanelSensitivity != "low" || e.PanelMinArea != 0.03 {
+		t.Errorf("panel env overrides: %+v, %v", e, err)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"comicnest/internal/config"
 	"comicnest/internal/panels"
 	"comicnest/internal/store"
 )
@@ -91,8 +92,8 @@ func TestIssuePanelsCachedAndInvalidated(t *testing.T) {
 		t.Errorf("detections after re-caching = %d, want 3", *calls)
 	}
 
-	// New panel_detection settings: recomputed once, then cached again.
-	srv.cfg.PanelDetection.Sensitivity = "high"
+	// New Guided View settings: recomputed once, then cached again.
+	setSettings(srv, func(s *config.Settings) { s.PanelSensitivity = "high" })
 	get(t, h, "/issues/1/pages/1/panels", nil)
 	if *calls != 4 {
 		t.Errorf("detections after a sensitivity change = %d, want 4", *calls)
@@ -101,7 +102,7 @@ func TestIssuePanelsCachedAndInvalidated(t *testing.T) {
 	if *calls != 4 {
 		t.Errorf("detections after re-caching = %d, want 4", *calls)
 	}
-	srv.cfg.PanelDetection.Sensitivity = ""
+	setSettings(srv, func(s *config.Settings) { s.PanelSensitivity = "normal" })
 
 	// Deleting the issue cascades to its cached panels.
 	if err := srv.store.DeleteIssue(1); err != nil {

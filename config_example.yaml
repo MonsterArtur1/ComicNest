@@ -13,12 +13,15 @@
 #     there (it becomes an admin automatically);
 #   - library display names (per-library "Rename");
 #   - Configuration: ComicVine API key, OPDS catalog, KOReader progress sync,
-#     series per page. These were once keys of this file (comicvine_api_key,
-#     opds_enabled, kosync_enabled, page_size); if your file still has them,
-#     the first start moves them into the database — delete them here then.
-#     They can still be forced with COMICNEST_COMICVINE_API_KEY,
-#     COMICNEST_OPDS_ENABLED, COMICNEST_KOSYNC_ENABLED and COMICNEST_PAGE_SIZE
-#     (the field is then locked in the admin panel).
+#     series per page, Guided View panel detection. These were once keys of
+#     this file (comicvine_api_key, opds_enabled, kosync_enabled, page_size,
+#     the panel_detection section); if your file still has them, the first
+#     start moves them into the database — delete them here then. They can
+#     still be forced with COMICNEST_COMICVINE_API_KEY, COMICNEST_OPDS_ENABLED,
+#     COMICNEST_KOSYNC_ENABLED, COMICNEST_PAGE_SIZE,
+#     COMICNEST_PANEL_SENSITIVITY (low | normal | high),
+#     COMICNEST_PANEL_GUTTER_TOLERANCE (0..128) and COMICNEST_PANEL_MIN_AREA
+#     (0..0.5) — the field is then locked in the admin panel.
 
 port: 8080                    # HTTP server port
 listen: 0.0.0.0               # listen interface: "localhost" = this computer only, "0.0.0.0" = the whole local network (needed by OPDS readers and KOReader sync)
@@ -35,9 +38,3 @@ library: "D:/Library"         # comic library root (scanned recursively: cbz/cbr
 # the admin panel's per-library "Rename" field — that's stored in the
 # database, not here, and applies right away with no restart.
 data_dir: ./data              # runtime data: the SQLite database (database.sqlite: accounts, admin-panel settings, …) and cover cache (covers/)
-panel_detection:              # the reader's Guided View (panel-by-panel reading)
-  sensitivity: normal         # low | normal | high — high splits more aggressively (finds more panels, more false splits on busy art); low only cuts along clean gutters (COMICNEST_PANEL_SENSITIVITY)
-  # gutter_tolerance: 0       # advanced: how far (0..128 gray levels) a pixel may be from the gutter colour and still count as gutter; 0 = automatic
-  # min_panel_area: 0         # advanced: smallest panel as a fraction of the page area (e.g. 0.01); 0 = the sensitivity's default
-# Changing panel_detection needs a restart; cached panel layouts are then
-# recomputed as pages are opened.

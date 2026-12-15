@@ -44,15 +44,16 @@ func TestFeatureTogglesApplyLive(t *testing.T) {
 // that the database wins and the file's values are ignored.
 func TestLegacySettingsMoveToDatabase(t *testing.T) {
 	srv, _ := newTestServer(t, false)
-	key, opds, size := "from-yaml", true, 7
+	key, opds, size, sens := "from-yaml", true, 7, "low"
 	cfg := srv.cfg
-	cfg.Legacy = config.LegacySettings{ComicVineAPIKey: &key, OPDSEnabled: &opds, PageSize: &size}
+	cfg.Legacy = config.LegacySettings{ComicVineAPIKey: &key, OPDSEnabled: &opds, PageSize: &size,
+		PanelDetection: &config.LegacyPanelDetection{Sensitivity: &sens}}
 
 	moved, err := New(cfg, srv.store, srv.covers, srv.scanners)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := config.Settings{ComicVineAPIKey: "from-yaml", OPDSEnabled: true, PageSize: 7}
+	want := config.Settings{ComicVineAPIKey: "from-yaml", OPDSEnabled: true, PageSize: 7, PanelSensitivity: "low"}
 	if got := moved.settings(); got != want {
 		t.Fatalf("moved settings = %+v, want %+v", got, want)
 	}
