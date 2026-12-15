@@ -32,7 +32,7 @@
 {{else}}
 <div class="empty-state">
     <p>No missing issues found.</p>
-    <p class="hint">Gaps are inferred from whole issue numbers (owning #1–5 and #9 means #6–8 are missing), or compared against the ComicVine issue list for series matched to ComicVine{{if not .CVEnabled}} — set <code>comicvine_api_key</code> in <code>config.yaml</code> to enable that{{end}}. One-shots, annuals and non-numeric numbers like "1.5" are ignored.</p>
+    <p class="hint">Gaps are inferred from whole issue numbers (owning #1–5 and #9 means #6–8 are missing), or compared against the ComicVine issue list for series matched to ComicVine{{if not .CVEnabled}} — add a ComicVine API key in the admin panel (Configuration) to enable that{{end}}. One-shots, annuals and non-numeric numbers like "1.5" are ignored.</p>
 </div>
 {{end}}
 {{end}}

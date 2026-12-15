@@ -131,8 +131,6 @@ func combineScanStatus(scanners []*library.Scanner) library.Status {
 		out.Found += st.Found
 		out.Processed += st.Processed
 		out.Missing += st.Missing
-		out.CVDone += st.CVDone
-		out.CVTotal += st.CVTotal
 		out.CVUpdated += st.CVUpdated
 		out.CVFailed += st.CVFailed
 		out.Added += st.Added
@@ -140,7 +138,12 @@ func combineScanStatus(scanners []*library.Scanner) library.Status {
 		out.NewlyMissing += st.NewlyMissing
 		out.Problems += st.Problems
 		out.Running = out.Running || st.Running
+		if st.CVPhase && !out.CVPhase {
+			// Stages differ between libraries: show the first one's counter.
+			out.CVStage, out.CVDone, out.CVTotal = st.CVStage, st.CVDone, st.CVTotal
+		}
 		out.CVPhase = out.CVPhase || st.CVPhase
+		out.CVRateLimited = out.CVRateLimited || st.CVRateLimited
 		out.Finished = out.Finished || st.Finished
 		if st.Err != "" {
 			if out.Err != "" {

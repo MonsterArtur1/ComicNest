@@ -1,6 +1,7 @@
 package comicvine
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -96,7 +97,7 @@ func TestListIssuesNoKeyAndErrors(t *testing.T) {
 		fmt.Fprint(w, `{"error":"Rate limit","status_code":107,"results":[]}`)
 	}))
 	defer srv.Close()
-	if _, err := newTestClient(t, srv).RecentIssues([]int{1}, "a", "b"); err == nil || !strings.Contains(err.Error(), "Rate limit") {
+	if _, err := newTestClient(t, srv).RecentIssues([]int{1}, "a", "b"); !errors.Is(err, ErrRateLimited) {
 		t.Errorf("api error: %v", err)
 	}
 }

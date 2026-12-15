@@ -1,10 +1,12 @@
 package comicvine
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -362,6 +364,69 @@ func TestStripHTML(t *testing.T) {
 			got := StripHTML(tc.in)
 			if got != tc.want {
 				t.Errorf("StripHTML(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRateLimitPause: when ComicVine reports the rate limit (HTTP 420 or
+// status_code 107), calls fail with ErrRateLimited without contacting
+// ComicVine until RateLimitPause has passed or the key changes.
+func TestRateLimitPause(t *testing.T) {
+	replies := map[string]func(http.ResponseWriter){
+		"HTTP 420": func(w http.ResponseWriter) { w.WriteHeader(420) },
+		"HTTP 429": func(w http.ResponseWriter) { w.WriteHeader(http.StatusTooManyRequests) },
+		"status_code 107": func(w http.ResponseWriter) {
+			fmt.Fprint(w, `{"error":"Rate limit exceeded.  Slow down cowboy.","status_code":107,"results":[]}`)
+		},
+	}
+	for name, limitReply := range replies {
+		t.Run(name, func(t *testing.T) {
+			var hits atomic.Int32
+			var limited atomic.Bool
+			limited.Store(true)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				if limited.Load() {
+					limitReply(w)
+					return
+				}
+				fmt.Fprint(w, `{"error":"OK","status_code":1,"results":[]}`)
+			}))
+			defer srv.Close()
+			c := newTestClient(t, srv)
+			c.minInterval = time.Millisecond
+			now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.Local)
+			c.now = func() time.Time { return now }
+
+			if err := c.TestKey(); !errors.Is(err, ErrRateLimited) {
+				t.Fatalf("limit reply: err = %v, want ErrRateLimited", err)
+			}
+			if paused, until := c.RateLimited(); !paused || !until.Equal(now.Add(RateLimitPause)) {
+				t.Errorf("RateLimited() = %v, %v; want paused until %v", paused, until, now.Add(RateLimitPause))
+			}
+
+			// ComicVine would answer now, but the client keeps pausing.
+			limited.Store(false)
+			if err := c.TestKey(); !errors.Is(err, ErrRateLimited) || !strings.Contains(err.Error(), "12:15") {
+				t.Errorf("during the pause: err = %v, want ErrRateLimited until 12:15", err)
+			}
+			if hits.Load() != 1 {
+				t.Errorf("requests = %d, want 1 (none during the pause)", hits.Load())
+			}
+
+			now = now.Add(RateLimitPause)
+			if err := c.TestKey(); err != nil {
+				t.Errorf("after the pause: %v", err)
+			}
+
+			// A new key starts unpaused.
+			limited.Store(true)
+			_ = c.TestKey()
+			limited.Store(false)
+			c.SetAPIKey("other-key")
+			if err := c.TestKey(); err != nil {
+				t.Errorf("after a key change: %v", err)
 			}
 		})
 	}

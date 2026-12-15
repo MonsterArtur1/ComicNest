@@ -170,7 +170,7 @@ func TestReleasesWithoutKey(t *testing.T) {
 	srv, _ := newTestServer(t, false) // comicvine.New("")
 	h := srv.Handler()
 	rel := get(t, h, "/releases", nil)
-	if rel.Code != http.StatusOK || !strings.Contains(rel.Body.String(), "comicvine_api_key") {
+	if rel.Code != http.StatusOK || !strings.Contains(rel.Body.String(), "Add a ComicVine API key in the admin panel") {
 		t.Errorf("/releases without a key should show the hint:\n%s", rel.Body)
 	}
 	if strings.Contains(get(t, h, "/", nil).Body.String(), "releases-strip") {

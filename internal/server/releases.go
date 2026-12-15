@@ -64,7 +64,7 @@ func (j *releaseJob) finish(volumes, releases int, err error) {
 	j.st.Finished = true
 	j.st.Volumes, j.st.Releases = volumes, releases
 	if err != nil {
-		j.st.Err = err.Error()
+		j.st.Err = cvErrText(err)
 	} else {
 		j.st.CheckedAt = time.Now().Format("2006-01-02 15:04")
 	}

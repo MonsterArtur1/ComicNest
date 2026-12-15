@@ -28,13 +28,14 @@ type Status struct {
 	StartedAt  time.Time
 	FinishedAt time.Time
 
-	// ComicVine follow-up phase (issues of matched series that still lack
-	// ComicVine metadata are scraped right after the file scan).
-	CVPhase   bool // currently in the ComicVine phase
-	CVDone    int
-	CVTotal   int
-	CVUpdated int
-	CVFailed  int
+	// ComicVine follow-up phase, right after the file scan (see CVProgress).
+	CVPhase       bool   // currently in the ComicVine phase
+	CVStage       string // CVStage* constant of the step in progress
+	CVDone        int    // within the current stage
+	CVTotal       int    // within the current stage; 0 = not counted
+	CVUpdated     int    // whole phase
+	CVFailed      int    // whole phase
+	CVRateLimited bool   // stopped early: ComicVine's rate limit was reached
 
 	// What the file scan changed, kept up to date while it runs.
 	Added        int // files catalogued for the first time
@@ -43,9 +44,25 @@ type Status struct {
 	Problems     int // per-file problems met so far (see Scanner.problems)
 }
 
+// Stages of the ComicVine phase, in the order they run.
+const (
+	CVStageMetadata = "metadata" // issues of matched series get their metadata
+	CVStageExtras   = "extras"   // characters and story arcs of older issues
+	CVStageRefresh  = "refresh"  // series issue lists, arcs, new releases
+)
+
+// CVProgress is one progress report of the ComicVine phase.
+type CVProgress struct {
+	Stage       string // CVStage* constant
+	Done, Total int    // within Stage; Total 0 = the stage is not counted
+	Updated     int    // issues whose metadata was updated, whole phase
+	Failed      int    // issues that failed or did not match, whole phase
+	RateLimited bool   // the phase stopped at ComicVine's rate limit
+}
+
 // CVUpdater runs after a successful scan and reports its progress through
-// the callback (done, total, updated, failed).
-type CVUpdater func(progress func(done, total, updated, failed int))
+// the callback.
+type CVUpdater func(progress func(CVProgress))
 
 // Scanner walks the library folder and syncs its contents with the store.
 // Only one scan runs at a time; progress is queryable via Status.
@@ -143,9 +160,10 @@ func (sc *Scanner) run() {
 
 	if err == nil && sc.cvUpdate != nil {
 		sc.setStatus(func(st *Status) { st.CVPhase = true })
-		sc.cvUpdate(func(done, total, updated, failed int) {
+		sc.cvUpdate(func(p CVProgress) {
 			sc.setStatus(func(st *Status) {
-				st.CVDone, st.CVTotal, st.CVUpdated, st.CVFailed = done, total, updated, failed
+				st.CVStage, st.CVDone, st.CVTotal = p.Stage, p.Done, p.Total
+				st.CVUpdated, st.CVFailed, st.CVRateLimited = p.Updated, p.Failed, p.RateLimited
 			})
 		})
 		sc.setStatus(func(st *Status) { st.CVPhase = false })

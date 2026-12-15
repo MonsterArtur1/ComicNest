@@ -17,6 +17,18 @@ import (
 // errNoMatch means the issue's number was not found in the matched volume.
 var errNoMatch = errors.New("comicvine: issue number not found in volume")
 
+// cvLimitText is what users see when ComicVine's request limit stopped an
+// action — in plain words, so nobody has to dig through the server log.
+const cvLimitText = "ComicVine's request limit has been reached — try again later (it resets within an hour)."
+
+// cvErrText is the user-facing text for a ComicVine error.
+func cvErrText(err error) string {
+	if errors.Is(err, comicvine.ErrRateLimited) {
+		return cvLimitText
+	}
+	return err.Error()
+}
+
 // scrapeStatus is a snapshot of the single, global series-scrape job.
 type scrapeStatus struct {
 	Running  bool
@@ -29,6 +41,10 @@ type scrapeStatus struct {
 	Finished bool
 	Err      string
 }
+
+// LimitReached reports whether the job stopped at ComicVine's request limit
+// (Err then holds the explanation shown in full).
+func (st scrapeStatus) LimitReached() bool { return st.Err == cvLimitText }
 
 type scrapeJob struct {
 	mu sync.Mutex
@@ -151,7 +167,7 @@ func (s *Server) runSeriesScrape(seriesID, volumeID int64) {
 
 	vol, volIssues, err := s.cv.GetVolume(int(volumeID))
 	if err != nil {
-		finish(err.Error())
+		finish(cvErrText(err))
 		return
 	}
 	// A series scrape also refreshes the series' own title/metadata.
@@ -163,7 +179,12 @@ func (s *Server) runSeriesScrape(seriesID, volumeID int64) {
 	}
 
 	for _, issue := range todo {
-		if err := s.scrapeOneIssue(&issue, volIssues); err != nil {
+		err := s.scrapeOneIssue(&issue, volIssues)
+		if errors.Is(err, comicvine.ErrRateLimited) {
+			finish(cvLimitText) // the rest stays unscraped; a later run continues
+			return
+		}
+		if err != nil {
 			log.Printf("comicvine: %s: %v", issue.Path, err)
 			s.scrape.update(func(st *scrapeStatus) { st.Failed++ })
 		} else {
@@ -217,15 +238,17 @@ func (s *Server) scrapeOneIssue(issue *store.Issue, volIssues []comicvine.Volume
 	return nil
 }
 
-// scrapeMissingCV is the first step of the post-scan ComicVine phase (see
+// scrapeMissingCV is the first stage of the post-scan ComicVine phase (see
 // autoScrapeCV): it updates every unlocked issue that lacks ComicVine metadata
 // but belongs to a matched series. Cost per scan: one volume fetch per
-// affected series plus one issue fetch per actually matched issue.
-func (s *Server) scrapeMissingCV(progress func(done, total, updated, failed int)) {
+// affected series plus one issue fetch per actually matched issue. It returns
+// false when it stopped at ComicVine's rate limit; the issues it did not get
+// to are still pending for the next scan.
+func (s *Server) scrapeMissingCV(r *cvReport) bool {
 	byVolume, err := s.store.IssuesNeedingComicVine()
 	if err != nil {
 		log.Printf("comicvine: post-scan query: %v", err)
-		return
+		return true
 	}
 
 	total := 0
@@ -233,34 +256,44 @@ func (s *Server) scrapeMissingCV(progress func(done, total, updated, failed int)
 		total += len(issues)
 	}
 	if total == 0 {
-		return
+		return true
 	}
-
-	done, updated, failed := 0, 0, 0
-	progress(done, total, updated, failed)
+	r.stage(library.CVStageMetadata, total)
 
 	for volumeID, issues := range byVolume {
 		_, volIssues, err := s.cv.GetVolume(int(volumeID))
+		if s.rateLimited(r, err) {
+			return false
+		}
 		if err != nil {
 			log.Printf("comicvine: post-scan volume %d: %v", volumeID, err)
-			done += len(issues)
-			failed += len(issues)
-			progress(done, total, updated, failed)
+			r.Done += len(issues)
+			r.Failed += len(issues)
+			r.report()
 			continue
 		}
 		for _, issue := range issues {
-			if err := s.scrapeOneIssue(&issue, volIssues); err != nil {
-				if err != errNoMatch {
-					log.Printf("comicvine: post-scan %s: %v", issue.Path, err)
-				}
-				failed++
-			} else {
-				updated++
+			err := s.scrapeOneIssue(&issue, volIssues)
+			if err != nil && s.rateLimited(r, err) {
+				return false // this issue was not scraped: still pending
 			}
-			done++
-			progress(done, total, updated, failed)
+			switch {
+			case err == nil:
+				r.Updated++
+			case err != errNoMatch:
+				log.Printf("comicvine: post-scan %s: %v", issue.Path, err)
+				fallthrough
+			default:
+				r.Failed++
+			}
+			r.Done++
+			r.report()
+			if s.rateLimited(r, nil) { // an arc fetch of this issue hit the limit
+				return false
+			}
 		}
 	}
+	return true
 }
 
 // handleIssueScrape updates a single issue from ComicVine, synchronously.
@@ -294,12 +327,19 @@ func (s *Server) handleIssueScrape(w http.ResponseWriter, r *http.Request) {
 	_, volIssues, err := s.cv.GetVolume(int(series.ComicVineVolumeID.Int64))
 	if err != nil {
 		log.Printf("comicvine: volume for %s: %v", issue.Path, err)
+		if errors.Is(err, comicvine.ErrRateLimited) {
+			back("cv_limit")
+			return
+		}
 		back("cv_error")
 		return
 	}
 	switch err := s.scrapeOneIssue(issue, volIssues); {
 	case err == errNoMatch:
 		back("cv_nomatch")
+	case errors.Is(err, comicvine.ErrRateLimited):
+		log.Printf("comicvine: %s: %v", issue.Path, err)
+		back("cv_limit")
 	case err != nil:
 		log.Printf("comicvine: %s: %v", issue.Path, err)
 		back("cv_error")
@@ -331,13 +371,16 @@ func (s *Server) handleMatchPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !s.cv.Enabled() {
-		data.Error = "No API key — set comicvine_api_key in config.yaml."
+		data.Error = "No ComicVine API key — add one in the admin panel (Configuration)."
 	} else {
 		var err error
 		data.Candidates, err = s.cv.SearchVolumes(data.Query)
 		if err != nil {
 			log.Printf("comicvine: search %q: %v", data.Query, err)
 			data.Error = "ComicVine search failed: " + err.Error()
+			if errors.Is(err, comicvine.ErrRateLimited) {
+				data.Error = cvLimitText
+			}
 		}
 	}
 	s.render(w, r, "comicvine_match.html", data)

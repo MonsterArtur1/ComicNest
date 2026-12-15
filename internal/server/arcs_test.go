@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"comicnest/internal/comicvine"
+	"comicnest/internal/library"
 	"comicnest/internal/store"
 )
 
@@ -21,6 +22,7 @@ type cvMock struct {
 	srv                     *httptest.Server
 	issueCalls, arcCalls    atomic.Int32
 	detailCalls, volumeHits atomic.Int32
+	limitIssues             atomic.Bool // /issue/ answers with the rate limit (HTTP 420)
 }
 
 func newCVMock(t *testing.T) *cvMock {
@@ -34,6 +36,10 @@ func newCVMock(t *testing.T) *cvMock {
 			ok(`{"id":7,"name":"Saga","issues":[{"id":101,"issue_number":"55"}]}`)
 		case "/issue/4000-101/":
 			m.issueCalls.Add(1)
+			if m.limitIssues.Load() {
+				w.WriteHeader(420)
+				return
+			}
 			ok(`{"id":101,"name":"Chapter","issue_number":"55",
 				"character_credits":[{"id":1443,"name":"Spider-Man"},{"id":2,"name":"Venom"}],
 				"story_arc_credits":[{"id":9,"name":"Big Event"}]}`)
@@ -156,7 +162,7 @@ func TestArcRefreshHandler(t *testing.T) {
 	if loc := post(t, h, "/arcs/2/refresh").Header().Get("Location"); !strings.Contains(loc, "msg=nokey") {
 		t.Errorf("no key: redirect %q", loc)
 	}
-	mustContain(t, "arc page without a key", body(t, h, "/arcs/2"), `disabled title="Set comicvine_api_key`)
+	mustContain(t, "arc page without a key", body(t, h, "/arcs/2"), `disabled title="Add a ComicVine API key`)
 
 	mock := newCVMock(t)
 	mock.withCV(srv)
@@ -201,7 +207,11 @@ func TestBackfillFillsIssuesScrapedBeforeTheFeature(t *testing.T) {
 	}
 
 	var lastDone, lastTotal int
-	srv.autoScrapeCV(func(done, total, updated, failed int) { lastDone, lastTotal = done, total })
+	srv.autoScrapeCV(func(p library.CVProgress) {
+		if p.Stage == library.CVStageExtras {
+			lastDone, lastTotal = p.Done, p.Total
+		}
+	})
 	if lastDone != 1 || lastTotal != 1 {
 		t.Errorf("progress = %d/%d, want 1/1", lastDone, lastTotal)
 	}
@@ -216,7 +226,7 @@ func TestBackfillFillsIssuesScrapedBeforeTheFeature(t *testing.T) {
 	// Nothing left to backfill and the arc is fresh: a second scan makes no
 	// ComicVine requests at all.
 	before := mock.issueCalls.Load() + mock.arcCalls.Load() + mock.detailCalls.Load() + mock.volumeHits.Load()
-	srv.autoScrapeCV(func(int, int, int, int) {})
+	srv.autoScrapeCV(func(library.CVProgress) {})
 	after := mock.issueCalls.Load() + mock.arcCalls.Load() + mock.detailCalls.Load() + mock.volumeHits.Load()
 	if before != after {
 		t.Errorf("second pass made %d request(s), want none", after-before)
@@ -321,5 +331,152 @@ func TestNavLinksAndEmptyPages(t *testing.T) {
 	}
 	if rec := get(t, h, "/arcs/x", nil); rec.Code != http.StatusNotFound {
 		t.Errorf("bad arc id: %d", rec.Code)
+	}
+}
+
+// TestCVPhaseStopsAtRateLimit: when ComicVine reports its rate limit, the
+// scan's ComicVine phase stops at once, leaves the rest pending, makes no
+// more requests during the pause, and a later scan finishes the job.
+func TestCVPhaseStopsAtRateLimit(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	mock := newCVMock(t)
+	mock.withCV(srv)
+	if err := srv.store.SetSeriesComicVineVolume(1, 7, ""); err != nil {
+		t.Fatal(err)
+	}
+	requests := func() int32 {
+		return mock.issueCalls.Load() + mock.arcCalls.Load() + mock.detailCalls.Load() + mock.volumeHits.Load()
+	}
+
+	var reports []library.CVProgress
+	collect := func(p library.CVProgress) { reports = append(reports, p) }
+
+	mock.limitIssues.Store(true)
+	srv.autoScrapeCV(collect)
+	if len(reports) == 0 {
+		t.Fatal("no progress reported")
+	}
+	last := reports[len(reports)-1]
+	if !last.RateLimited || last.Stage != library.CVStageMetadata || last.Done != 0 || last.Total != 1 ||
+		last.Updated != 0 || last.Failed != 0 {
+		t.Errorf("last report = %+v, want rate-limited in the metadata stage at 0/1, nothing failed", last)
+	}
+	for _, p := range reports {
+		if p.Stage == library.CVStageRefresh {
+			t.Errorf("the refresh stage ran after the limit: %+v", reports)
+		}
+	}
+	if got := requests(); got != 2 { // the volume, then the refused issue
+		t.Errorf("requests = %d, want 2", got)
+	}
+	if got, _ := srv.store.GetIssue(1); got.MetadataSource == store.SourceComicVine {
+		t.Error("the refused issue was marked as scraped; it must stay pending")
+	}
+
+	// A scan during the pause stops before contacting ComicVine.
+	reports = nil
+	srv.autoScrapeCV(collect)
+	if got := requests(); got != 2 {
+		t.Errorf("requests during the pause = %d, want still 2", got)
+	}
+	if len(reports) == 0 || !reports[len(reports)-1].RateLimited {
+		t.Errorf("scan during the pause: reports %+v, want rate-limited", reports)
+	}
+
+	// The limit is gone (a new client, as after the pause): the next scan
+	// picks the pending issue up and runs every stage.
+	mock.limitIssues.Store(false)
+	mock.withCV(srv)
+	reports = nil
+	srv.autoScrapeCV(collect)
+	last = reports[len(reports)-1]
+	if last.RateLimited || last.Updated != 1 || last.Stage != library.CVStageRefresh {
+		t.Errorf("after the limit: last report = %+v, want 1 updated, refresh stage, not limited", last)
+	}
+	if got, _ := srv.store.GetIssue(1); got.MetadataSource != store.SourceComicVine {
+		t.Errorf("issue source = %q, want comicvine", got.MetadataSource)
+	}
+}
+
+// TestScanStatusShowsCVStage: the scan indicator names the ComicVine stage
+// in progress, and a finished scan says when it stopped at the rate limit.
+func TestScanStatusShowsCVStage(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	render := func(st library.Status) string {
+		rec := httptest.NewRecorder()
+		srv.renderPartial(rec, "scan_status.html", "scan-status", scanStatusView{Status: st})
+		return rec.Body.String()
+	}
+	running := library.Status{Running: true, CVPhase: true}
+	for stage, want := range map[string]string{
+		"":                      "Updating ComicVine…",
+		library.CVStageMetadata: "ComicVine: metadata 3/40",
+		library.CVStageExtras:   "ComicVine: characters &amp; story arcs 3/40",
+		library.CVStageRefresh:  "ComicVine: refreshing series &amp; arcs…",
+	} {
+		st := running
+		st.CVStage = stage
+		if stage != library.CVStageRefresh {
+			st.CVDone, st.CVTotal = 3, 40
+		}
+		mustContain(t, "stage "+stage, render(st), want)
+	}
+
+	done := library.Status{Finished: true, Processed: 5, CVUpdated: 2, CVRateLimited: true}
+	mustContain(t, "finished", render(done), "ComicVine: 2 updated", "ComicVine limit reached — the next scan continues")
+	if page := render(library.Status{Finished: true, Processed: 5}); strings.Contains(page, "ComicVine") {
+		t.Errorf("scan without ComicVine work mentions it:\n%s", page)
+	}
+}
+
+// TestComicVineLimitMessages: when ComicVine's request limit is reached, every
+// ComicVine action tells the user so in plain words (not "see the server log").
+func TestComicVineLimitMessages(t *testing.T) {
+	srv, _ := newTestServer(t, false)
+	mock := newCVMock(t)
+	mock.withCV(srv)
+	h := srv.Handler()
+	if err := srv.store.SetSeriesComicVineVolume(1, 7, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.store.ReplaceComicVineExtras(1, nil, []store.ArcInput{{Name: "Big Event", ComicVineID: 9}}); err != nil {
+		t.Fatal(err)
+	}
+	const want = "request limit has been reached — try again later"
+
+	// Single issue: the limit is hit on the issue request.
+	mock.limitIssues.Store(true)
+	if loc := post(t, h, "/issues/1/scrape").Header().Get("Location"); !strings.Contains(loc, "msg=cv_limit") {
+		t.Fatalf("issue scrape at the limit: redirect %q, want msg=cv_limit", loc)
+	}
+	page := body(t, h, "/issues/1?msg=cv_limit")
+	mustContain(t, "issue page", page, want)
+	if strings.Contains(page, "server log") {
+		t.Error("the issue page still points at the server log")
+	}
+
+	// The client now pauses: the other actions fail at once with the same text.
+	before := mock.volumeHits.Load() + mock.issueCalls.Load() + mock.arcCalls.Load()
+	if loc := post(t, h, "/arcs/1/refresh").Header().Get("Location"); !strings.Contains(loc, "msg=limit") {
+		t.Errorf("arc refresh at the limit: redirect %q, want msg=limit", loc)
+	}
+	mustContain(t, "arc page", body(t, h, "/arcs/1?msg=limit"), want)
+	mustContain(t, "match page", body(t, h, "/series/1/match"), want)
+
+	post(t, h, "/series/1/scrape")
+	deadline := time.Now().Add(5 * time.Second)
+	for srv.scrape.status().Running && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	st := srv.scrape.status()
+	if !st.LimitReached() {
+		t.Errorf("series scrape at the limit: status %+v, want the limit message", st)
+	}
+	rec := httptest.NewRecorder()
+	srv.renderPartial(rec, "scrape_status.html", "scrape-status", scrapeStatusData{scrapeStatus: st, CVEnabled: true, Matched: true, IsAdmin: true})
+	mustContain(t, "series scrape status", rec.Body.String(), want)
+
+	if after := mock.volumeHits.Load() + mock.issueCalls.Load() + mock.arcCalls.Load(); after != before {
+		t.Errorf("%d request(s) to ComicVine during the pause, want none", after-before)
 	}
 }

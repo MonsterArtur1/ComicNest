@@ -693,7 +693,7 @@ func testComicVineKey(apiKey string) cvTestResult {
 		return cvTestResult{Message: "Enter an API key first."}
 	}
 	if err := comicvine.New(apiKey).TestKey(); err != nil {
-		return cvTestResult{Message: err.Error()}
+		return cvTestResult{Message: cvErrText(err)}
 	}
 	return cvTestResult{OK: true, Message: "Connected — the key works."}
 }

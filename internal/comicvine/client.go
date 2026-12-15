@@ -19,6 +19,20 @@ import (
 // ErrNoKey is returned by every call when the client has no API key.
 var ErrNoKey = errors.New("comicvine: no API key configured")
 
+// ErrRateLimited is returned when ComicVine refuses a request because the
+// API key went over its request limit, and, for RateLimitPause afterwards,
+// by every API call without contacting ComicVine. Check with errors.Is.
+var ErrRateLimited = errors.New("comicvine: API rate limit reached")
+
+// RateLimitPause is how long the client stops calling the API after
+// ComicVine reports the rate limit. ComicVine counts requests per hour, so
+// hammering it meanwhile only fails.
+const RateLimitPause = 15 * time.Minute
+
+// statusRateLimited is the status_code ComicVine puts in the JSON envelope
+// when the key is over its limit ("Rate limit exceeded").
+const statusRateLimited = 107
+
 // defaultBaseURL is the production ComicVine API endpoint.
 const defaultBaseURL = "https://comicvine.gamespot.com/api"
 
@@ -45,6 +59,10 @@ type Client struct {
 	mu          sync.Mutex
 	lastRequest time.Time
 	minInterval time.Duration
+	// pausedUntil is set when ComicVine reports the rate limit; until then
+	// API calls fail with ErrRateLimited without a request. Guarded by mu.
+	pausedUntil time.Time
+	now         func() time.Time // time.Now; replaceable in tests
 }
 
 // New returns a client; empty key yields a disabled client (Enabled() == false).
@@ -56,6 +74,7 @@ func New(apiKey string) *Client {
 			Timeout: 20 * time.Second,
 		},
 		minInterval: time.Second,
+		now:         time.Now,
 	}
 }
 
@@ -74,8 +93,37 @@ func (c *Client) key() string {
 // one. An empty key disables the client.
 func (c *Client) SetAPIKey(apiKey string) {
 	c.keyMu.Lock()
-	defer c.keyMu.Unlock()
 	c.apiKey = apiKey
+	c.keyMu.Unlock()
+	// The limit belongs to the key: a new key starts unpaused.
+	c.mu.Lock()
+	c.pausedUntil = time.Time{}
+	c.mu.Unlock()
+}
+
+// RateLimited reports whether the client is pausing after ComicVine reported
+// the rate limit, and until when.
+func (c *Client) RateLimited() (bool, time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.now().Before(c.pausedUntil) {
+		return true, c.pausedUntil
+	}
+	return false, time.Time{}
+}
+
+// rateLimitErr is the error for a call refused during the pause.
+func rateLimitErr(until time.Time) error {
+	return fmt.Errorf("%w (paused until %s)", ErrRateLimited, until.Format("15:04"))
+}
+
+// pause starts the RateLimitPause and returns the error to report.
+func (c *Client) pause() error {
+	c.mu.Lock()
+	c.pausedUntil = c.now().Add(RateLimitPause)
+	until := c.pausedUntil
+	c.mu.Unlock()
+	return rateLimitErr(until)
 }
 
 // throttle blocks, if necessary, until at least minInterval has elapsed
@@ -260,6 +308,9 @@ func (c *Client) doRequest(path string, params url.Values) (json.RawMessage, err
 
 	reqURL := strings.TrimRight(c.baseURL, "/") + path + "?" + params.Encode()
 
+	if limited, until := c.RateLimited(); limited {
+		return nil, rateLimitErr(until)
+	}
 	c.throttle()
 
 	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
@@ -278,6 +329,11 @@ func (c *Client) doRequest(path string, params url.Values) (json.RawMessage, err
 	if err != nil {
 		return nil, fmt.Errorf("comicvine: read response: %w", err)
 	}
+	// ComicVine answers an over-limit key with HTTP 420 (or 429) or with
+	// status_code 107 in a normal JSON envelope.
+	if resp.StatusCode == 420 || resp.StatusCode == http.StatusTooManyRequests {
+		return nil, c.pause()
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("comicvine: unexpected HTTP status %d", resp.StatusCode)
 	}
@@ -285,6 +341,9 @@ func (c *Client) doRequest(path string, params url.Values) (json.RawMessage, err
 	var envelope apiResponse
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, fmt.Errorf("comicvine: decode response: %w", err)
+	}
+	if envelope.StatusCode == statusRateLimited {
+		return nil, c.pause()
 	}
 	if envelope.StatusCode != 1 {
 		return nil, fmt.Errorf("comicvine: api error: %s", envelope.Error)

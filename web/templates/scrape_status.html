@@ -28,9 +28,11 @@
     </form>
     {{end}}
     {{if and .IsAdmin (not .CVEnabled)}}
-    <span class="scan-note" title="Set comicvine_api_key in config.yaml">ComicVine disabled (no API key)</span>
+    <span class="scan-note" title="Add a ComicVine API key in the admin panel (Configuration)">ComicVine disabled (no API key)</span>
     {{end}}
-    {{if .Err}}
+    {{if .LimitReached}}
+    <span class="scan-note scan-error">{{.Err}}{{if .Updated}} ({{.Updated}} updated before that){{end}}</span>
+    {{else if .Err}}
     <span class="scan-note scan-error" title="{{.Err}}">update error</span>
     {{else if .Finished}}
     <span class="scan-note">updated: {{.Updated}}, skipped: {{.Skipped}}{{if .Failed}}, failed: {{.Failed}}{{end}}</span>

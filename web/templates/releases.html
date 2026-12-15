@@ -15,7 +15,7 @@
 {{if not .CVEnabled}}
 <div class="empty-state">
     <p>New releases need ComicVine.</p>
-    <p class="hint">Set <code>comicvine_api_key</code> in <code>config.yaml</code> (or in the admin panel), match your series to ComicVine volumes, and the series you follow show up here.</p>
+    <p class="hint">Add a ComicVine API key in the admin panel (Configuration), match your series to ComicVine volumes, and the series you follow show up here.</p>
 </div>
 {{else}}
 {{with .Status.Summary}}<p class="hint">{{.}}</p>{{end}}

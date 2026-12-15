@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"comicnest/internal/comicvine"
+	"comicnest/internal/library"
 	"comicnest/internal/store"
 )
 
@@ -89,6 +91,9 @@ func (s *Server) fetchArcs(ids []int64, force bool) {
 			continue
 		}
 		if err := s.fetchArc(arc); err != nil {
+			if errors.Is(err, comicvine.ErrRateLimited) {
+				return // the next scan picks the rest up (unfetched/stale arcs)
+			}
 			log.Printf("comicvine: arc %q: %v", arc.Name, err)
 			s.arcFails.mark(id)
 		}
@@ -116,61 +121,100 @@ func (s *Server) saveComicVineExtras(issueID int64, cv *comicvine.Issue) {
 	s.fetchArcs(ids, false)
 }
 
-// autoScrapeCV is the scan's ComicVine phase: first the existing step (issues
-// of matched series that lack ComicVine metadata get scraped), then the
-// backfill of characters/arcs for issues scraped before this feature existed,
-// and a refresh of arc issue lists older than arcMaxAgeDays.
-func (s *Server) autoScrapeCV(progress func(done, total, updated, failed int)) {
+// cvReport carries the ComicVine phase's progress between its stages.
+type cvReport struct {
+	library.CVProgress
+	send func(library.CVProgress)
+}
+
+func (r *cvReport) report() { r.send(r.CVProgress) }
+
+// stage starts a new stage with its own done/total counter.
+func (r *cvReport) stage(name string, total int) {
+	r.Stage, r.Done, r.Total = name, 0, total
+	r.report()
+}
+
+// rateLimited reports whether the phase must stop: err is ComicVine's rate
+// limit, or the client is pausing because of it (a request made inside the
+// last step, such as an arc fetch, may have hit it). It marks the progress.
+func (s *Server) rateLimited(r *cvReport, err error) bool {
+	if paused, _ := s.cv.RateLimited(); !paused && !errors.Is(err, comicvine.ErrRateLimited) {
+		return false
+	}
+	r.RateLimited = true
+	r.report()
+	return true
+}
+
+// autoScrapeCV is the scan's ComicVine phase, in stages: issues of matched
+// series that lack ComicVine metadata get scraped, then characters and story
+// arcs are backfilled for issues scraped before that feature existed, then
+// series issue lists, stale arcs and new releases are refreshed. When
+// ComicVine reports its rate limit the phase stops; what is left stays
+// pending and the next scan continues with it.
+func (s *Server) autoScrapeCV(progress func(library.CVProgress)) {
 	if !s.cv.Enabled() {
 		return
 	}
-	var last [4]int // done, total, updated, failed of the first step
-	s.scrapeMissingCV(func(done, total, updated, failed int) {
-		last = [4]int{done, total, updated, failed}
-		progress(done, total, updated, failed)
-	})
-	s.backfillComicVineExtras(last, progress)
+	r := &cvReport{send: progress}
+	if paused, _ := s.cv.RateLimited(); paused || !s.scrapeMissingCV(r) || !s.backfillComicVineExtras(r) {
+		r.RateLimited = true
+		r.report()
+		_, until := s.cv.RateLimited()
+		log.Printf("comicvine: rate limit reached — stopping; the next scan continues (API paused until %s)", until.Format("15:04"))
+		return
+	}
+	r.stage(library.CVStageRefresh, 0)
 	s.syncCVData() // issue-list cache for gap detection + the daily release check
 }
 
 // backfillComicVineExtras fetches characters and story arcs for every issue
 // that has a comicvine_issue_id but no credits recorded yet (rate-limited by
-// the client, one request per issue; arcs once each). Issues it handles count
-// as done, never as updated — their metadata is untouched, so locked fields
-// stay as they are. A failed fetch leaves the issue pending for the next scan.
-func (s *Server) backfillComicVineExtras(base [4]int, progress func(done, total, updated, failed int)) {
+// the client, one request per issue; arcs once each), then refreshes stale
+// arcs. Issues it handles never count as updated — their metadata is
+// untouched, so locked fields stay as they are. A failed fetch leaves the
+// issue pending for the next scan. It returns false when it stopped at
+// ComicVine's rate limit.
+func (s *Server) backfillComicVineExtras(r *cvReport) bool {
 	todo, err := s.store.IssuesNeedingCVExtras()
 	if err != nil {
 		log.Printf("comicvine: backfill query: %v", err)
-		return
+		return true
 	}
-	done, total, updated, failed := base[0], base[1]+len(todo), base[2], base[3]
 	if len(todo) > 0 {
 		log.Printf("comicvine: fetching characters and story arcs for %d issue(s)", len(todo))
-		progress(done, total, updated, failed)
+		r.stage(library.CVStageExtras, len(todo))
 	}
 	for _, it := range todo {
 		cv, err := s.cv.GetIssue(int(it.ComicVineIssueID))
+		if err != nil && s.rateLimited(r, err) {
+			return false // this issue was not fetched: still pending
+		}
 		if err != nil {
 			log.Printf("comicvine: backfill %s: %v", it.Path, err)
-			failed++
+			r.Failed++
 		} else {
 			s.saveComicVineExtras(it.ID, cv)
 		}
-		done++
-		progress(done, total, updated, failed)
+		r.Done++
+		r.report()
+		if s.rateLimited(r, nil) { // an arc fetch of this issue hit the limit
+			return false
+		}
 	}
 
 	stale, err := s.store.StaleArcs(arcMaxAgeDays)
 	if err != nil {
 		log.Printf("comicvine: stale arcs query: %v", err)
-		return
+		return true
 	}
 	ids := make([]int64, len(stale))
 	for i, a := range stale {
 		ids[i] = a.ID
 	}
 	s.fetchArcs(ids, true)
+	return !s.rateLimited(r, nil)
 }
 
 // --- pages ---
@@ -250,9 +294,10 @@ var arcFlashMessages = map[string]struct {
 	isErr bool
 }{
 	"refreshed": {"Reading order refreshed from ComicVine.", false},
-	"nokey":     {"No ComicVine API key in config.yaml.", true},
+	"nokey":     {"No ComicVine API key — add one in the admin panel (Configuration).", true},
 	"nolink":    {"This arc has no ComicVine counterpart to refresh from (it comes from ComicInfo only).", true},
 	"fetchfail": {"The ComicVine update failed — see the server log for details.", true},
+	"limit":     {cvLimitText, true},
 }
 
 func (s *Server) getArcFromPath(w http.ResponseWriter, r *http.Request) *store.Arc {
@@ -345,6 +390,10 @@ func (s *Server) handleArcRefresh(w http.ResponseWriter, r *http.Request) {
 	default:
 		if err := s.fetchArc(arc); err != nil {
 			log.Printf("comicvine: refresh arc %q: %v", arc.Name, err)
+			if errors.Is(err, comicvine.ErrRateLimited) {
+				back("limit")
+				return
+			}
 			s.arcFails.mark(arc.ID)
 			back("fetchfail")
 			return

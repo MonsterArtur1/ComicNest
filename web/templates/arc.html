@@ -31,7 +31,7 @@
         {{if isAdmin}}
         <form action="/arcs/{{.Arc.ID}}/refresh" method="post">
             <button type="submit" class="btn"
-                {{if not .CVEnabled}}disabled title="Set comicvine_api_key in config.yaml to refresh from ComicVine"
+                {{if not .CVEnabled}}disabled title="Add a ComicVine API key in the admin panel (Configuration) to refresh from ComicVine"
                 {{else if not .Arc.ComicVineID.Valid}}disabled title="This arc comes from ComicInfo only — no ComicVine arc to refresh from"
                 {{else}}title="Fetch the arc's issue list from ComicVine again"{{end}}>Refresh from ComicVine</button>
         </form>

@@ -499,8 +499,18 @@ parser tolerates missing fields):
 The client, in `internal/comicvine/`:
 
 - The key comes from the config; no key → scrape buttons hidden/disabled with a tooltip.
-- **Rate limiter**: at least 1s between requests (ComicVine's limit is 200/h — v1 doesn't do bulk
-  scraping, only per-series/per-issue actions).
+- **Rate limiter**: at least 1s between requests (ComicVine's limit is 200/h per resource).
+- **Rate limit reached** (HTTP 420/429 or `status_code` 107): the call fails with
+  `ErrRateLimited` and the client pauses for 15 minutes (`RateLimitPause`) — every API call fails at
+  once without a request until then; a new API key ends the pause. The scan's ComicVine phase stops
+  at the first such error (nothing it did not get to counts as failed; it stays pending for the
+  next scan) and the scan summary says "ComicVine limit reached — the next scan continues".
+  Manual actions (fetch an issue or series, arc refresh, volume search, release check, key test)
+  show "ComicVine's request limit has been reached — try again later (it resets within an hour)."
+  instead of a pointer to the server log.
+- **Scan phase stages**, shown in the scan indicator: "ComicVine: metadata X/Y" (issues of matched
+  series without ComicVine data), "ComicVine: characters & story arcs X/Y" (credits backfill),
+  "ComicVine: refreshing series & arcs…" (gap-detection lists, stale arcs, new releases; no count).
 - 15s timeout, a custom `User-Agent`, treats `status_code != 1` as an error with a message.
 - Endpoints: `search` (resources=volume), `volume/4050-{id}`, `issue/4000-{id}`. Fields fetched are
   narrowed with `field_list` (smaller responses).
